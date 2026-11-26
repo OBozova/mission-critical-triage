@@ -113,8 +113,8 @@ export class IncidentsService {
    * database (escalationStatus PENDING / status PENDING_CLASSIFICATION acts as an outbox): if the
    * enqueue fails or the process dies, the reconciler re-enqueues the incident.
    */
-  private enqueueInBackground(enqueue: () => Promise<void>, what: string, incidentId: string): void {
-    let pending: Promise<void>;
+  private enqueueInBackground(enqueue: () => Promise<boolean>, what: string, incidentId: string): void {
+    let pending: Promise<boolean>;
     try {
       pending = enqueue();
     } catch (error) {

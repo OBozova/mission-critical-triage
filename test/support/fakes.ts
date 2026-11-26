@@ -41,20 +41,23 @@ export class FakeIncidentJobs extends IncidentJobs {
     return this;
   }
 
-  async enqueueEscalation(incidentId: string): Promise<void> {
+  /** Incident ids whose job is "still waiting/running": enqueue resolves to false for them. */
+  readonly active = new Set<string>();
+
+  async enqueueEscalation(incidentId: string): Promise<boolean> {
     this.escalations.push(incidentId);
-    return this.outcome();
+    return this.outcome(incidentId);
   }
 
-  async enqueueClassificationRetry(incidentId: string): Promise<void> {
+  async enqueueClassificationRetry(incidentId: string): Promise<boolean> {
     this.classificationRetries.push(incidentId);
-    return this.outcome();
+    return this.outcome(incidentId);
   }
 
-  private outcome(): Promise<void> {
-    if (this.hanging) return new Promise<void>(() => undefined);
+  private outcome(incidentId: string): Promise<boolean> {
+    if (this.hanging) return new Promise<boolean>(() => undefined);
     if (this.failure) return Promise.reject(this.failure);
-    return Promise.resolve();
+    return Promise.resolve(!this.active.has(incidentId));
   }
 }
 
