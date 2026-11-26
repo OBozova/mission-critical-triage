@@ -15,6 +15,7 @@ services:
   api:
     build: .
     image: mission-critical-triage:local
+    pull_policy: build # local image: always build (cached), never try a registry
     ports:
       - "3000:3000"
     environment:
@@ -45,6 +46,7 @@ services:
   # Scale independently of the API: docker compose up -d --scale worker=3
   worker:
     image: mission-critical-triage:local
+    pull_policy: never # built locally by the api service; never look for it in a registry
     command: ["node", "dist/main.js"] # no migrations here: the api service applies them
     environment:
       <<: *app-environment
