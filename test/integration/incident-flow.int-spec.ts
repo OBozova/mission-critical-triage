@@ -35,6 +35,7 @@ describe('Incident flow (full application, real PostgreSQL + Redis)', () => {
       ESCALATION_WEBHOOK_URL: `${webhookUrl}/webhook`,
       API_KEY,
       RECONCILE_INTERVAL_MS: '0',
+      RATE_LIMIT_PER_MINUTE: '0', // the tests poll a lot; rate limiting has its own test
     });
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();

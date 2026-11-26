@@ -16,6 +16,7 @@ const envSchema = z
     ESCALATION_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
     RECONCILE_INTERVAL_MS: z.coerce.number().int().min(0).default(30_000),
     API_KEY: z.string().min(16, 'API_KEY must be at least 16 characters').optional(),
+    RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(120),
   })
   .refine((env) => env.NODE_ENV !== 'production' || env.API_KEY, {
     message: 'API_KEY is required when NODE_ENV=production',
@@ -34,6 +35,8 @@ export interface AppConfig {
   reconcileIntervalMs: number;
   /** When undefined, API-key authentication is disabled (development only). */
   apiKey?: string;
+  /** Requests per minute per client IP; 0 disables rate limiting. */
+  rateLimitPerMinute: number;
 }
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -57,5 +60,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     escalationTimeoutMs: e.ESCALATION_TIMEOUT_MS,
     reconcileIntervalMs: e.RECONCILE_INTERVAL_MS,
     apiKey: e.API_KEY,
+    rateLimitPerMinute: e.RATE_LIMIT_PER_MINUTE,
   };
 }
