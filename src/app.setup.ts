@@ -1,6 +1,8 @@
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import type { NextFunction, Request, Response } from 'express';
 import { HttpErrorFilter, toBodyParserErrorBody } from './common/http-error.filter';
+import { buildOpenApiDocument } from './openapi/openapi';
 
 /** Incidents are short text; a small limit protects against oversized or abusive payloads (413). */
 export const JSON_BODY_LIMIT = '32kb';
@@ -17,6 +19,10 @@ export function configureHttp(app: NestExpressApplication): NestExpressApplicati
   app.use(handleBodyParserErrors);
   app.use(requireJsonBody);
   app.useGlobalFilters(new HttpErrorFilter());
+  // Interactive docs at /docs, raw contract at /docs-json (generated from the Zod schemas).
+  SwaggerModule.setup('docs', app, buildOpenApiDocument() as unknown as OpenAPIObject, {
+    jsonDocumentUrl: 'docs-json',
+  });
   return app;
 }
 
