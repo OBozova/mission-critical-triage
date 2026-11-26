@@ -28,20 +28,33 @@ export class FakeIncidentJobs extends IncidentJobs {
   readonly escalations: string[] = [];
   readonly classificationRetries: string[] = [];
   private failure?: Error;
+  private hanging = false;
 
   failWith(error: Error): this {
     this.failure = error;
     return this;
   }
 
+  /** Simulates an unresponsive Redis: enqueue calls never settle. */
+  hang(): this {
+    this.hanging = true;
+    return this;
+  }
+
   async enqueueEscalation(incidentId: string): Promise<void> {
-    if (this.failure) throw this.failure;
     this.escalations.push(incidentId);
+    return this.outcome();
   }
 
   async enqueueClassificationRetry(incidentId: string): Promise<void> {
-    if (this.failure) throw this.failure;
     this.classificationRetries.push(incidentId);
+    return this.outcome();
+  }
+
+  private outcome(): Promise<void> {
+    if (this.hanging) return new Promise<void>(() => undefined);
+    if (this.failure) return Promise.reject(this.failure);
+    return Promise.resolve();
   }
 }
 

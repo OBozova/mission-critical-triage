@@ -83,13 +83,25 @@ describe('Incidents API', () => {
       expect(jobs.escalations).toEqual([res.body.id]);
     });
 
-    it('still returns promptly when the queue is unavailable (reconciler picks it up later)', async () => {
+    it('still returns 201 when the queue rejects the job (reconciler picks it up later)', async () => {
       classifier.willReturn('URGENT');
       jobs.failWith(new Error('Redis connection refused'));
 
       const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
 
       expect(res.body).toMatchObject({ urgency: 'URGENT', escalationStatus: 'PENDING' });
+    });
+
+    it('never waits for the escalation queue, even when it does not respond at all', async () => {
+      classifier.willReturn('URGENT');
+      jobs.hang(); // enqueue never resolves: a fully stalled Redis
+
+      const started = Date.now();
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(res.body).toMatchObject({ urgency: 'URGENT', escalationStatus: 'PENDING' });
+      expect(jobs.escalations).toEqual([res.body.id]); // escalation was handed off, not awaited
     });
 
     it('accepts the incident and retries classification in the background when the classifier fails', async () => {

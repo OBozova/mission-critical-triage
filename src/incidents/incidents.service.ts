@@ -16,8 +16,8 @@ export interface SubmitResult {
   created: boolean;
 }
 
-/** Upper bound on how long the request path waits for the queue (Redis). */
-const ENQUEUE_TIMEOUT_MS = 1_000;
+/** After this long a background enqueue is logged as failed (the reconciler retries it). */
+const ENQUEUE_TIMEOUT_MS = 5_000;
 
 @Injectable()
 export class IncidentsService {
@@ -57,7 +57,7 @@ export class IncidentsService {
     } catch (error) {
       if (!(error instanceof ClassificationError)) throw error;
       this.logger.warn(`Classification failed for incident ${incident.id}, retrying in background: ${error.message}`);
-      await this.enqueueSafely(() => this.jobs.enqueueClassificationRetry(incident.id), 'classification retry', incident.id);
+      this.enqueueInBackground(() => this.jobs.enqueueClassificationRetry(incident.id), 'classification retry', incident.id);
     }
 
     return { incident, created: true };
@@ -80,7 +80,7 @@ export class IncidentsService {
     const { incident: updated, transitioned } = await this.repository.markClassified(incidentId, urgency);
 
     if (transitioned && urgency === 'URGENT') {
-      await this.enqueueSafely(() => this.jobs.enqueueEscalation(incidentId), 'escalation', incidentId);
+      this.enqueueInBackground(() => this.jobs.enqueueEscalation(incidentId), 'escalation', incidentId);
     }
     return updated;
   }
@@ -93,7 +93,7 @@ export class IncidentsService {
     const transitioned = await this.repository.markClassificationFailed(incidentId);
     if (transitioned) {
       this.logger.error(`Classification exhausted for incident ${incidentId}; escalating for manual triage`);
-      await this.enqueueSafely(() => this.jobs.enqueueEscalation(incidentId), 'escalation', incidentId);
+      this.enqueueInBackground(() => this.jobs.enqueueEscalation(incidentId), 'escalation', incidentId);
     }
   }
 
@@ -108,16 +108,22 @@ export class IncidentsService {
   }
 
   /**
-   * The incident state is already persisted (PENDING_*), so a failed enqueue is not fatal:
-   * the reconciler re-enqueues stuck incidents. Bounded so a Redis outage can't stall requests.
+   * Fire-and-forget: the caller never waits on the queue, so escalation cannot delay the response,
+   * not even by a Redis round trip. This is safe because the intent is already committed in the
+   * database (escalationStatus PENDING / status PENDING_CLASSIFICATION acts as an outbox): if the
+   * enqueue fails or the process dies, the reconciler re-enqueues the incident.
    */
-  private async enqueueSafely(enqueue: () => Promise<void>, what: string, incidentId: string): Promise<void> {
+  private enqueueInBackground(enqueue: () => Promise<void>, what: string, incidentId: string): void {
+    let pending: Promise<void>;
     try {
-      await withTimeout(enqueue(), ENQUEUE_TIMEOUT_MS, `enqueue ${what}`);
+      pending = enqueue();
     } catch (error) {
+      pending = Promise.reject(error);
+    }
+    withTimeout(pending, ENQUEUE_TIMEOUT_MS, `enqueue ${what}`).catch((error: unknown) => {
       this.logger.error(
         `Could not enqueue ${what} for incident ${incidentId}; reconciler will retry: ${(error as Error).message}`,
       );
-    }
+    });
   }
 }
