@@ -1,6 +1,8 @@
 import { INestApplication } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import { configureHttp } from '../src/app.setup';
 import { Classifier } from '../src/classification/classifier';
 import { IncidentRepository } from '../src/incidents/domain/incident.repository';
 import { IncidentsController } from '../src/incidents/http/incidents.controller';
@@ -34,7 +36,7 @@ describe('Incidents API', () => {
       ],
     }).compile();
 
-    app = moduleRef.createNestApplication({ logger: false });
+    app = configureHttp(moduleRef.createNestApplication<NestExpressApplication>({ logger: false }));
     await app.init();
   });
 
@@ -165,6 +167,47 @@ describe('Incidents API', () => {
       await http().post('/incidents').set('content-type', 'application/json').send('[]').expect(400);
     });
 
+    it('returns 400 with a generic message for malformed JSON (no parser internals)', async () => {
+      const res = await http().post('/incidents').set('content-type', 'application/json').send('{"reporter":').expect(400);
+
+      expect(res.body).toEqual({ statusCode: 400, error: 'Bad Request', message: 'Request body is not valid JSON' });
+    });
+
+    it('returns 413 for bodies over 32 KB', async () => {
+      const res = await http()
+        .post('/incidents')
+        .send(validIncidentPayload({ description: 'x'.repeat(40_000) }))
+        .expect(413);
+
+      expect(res.body).toEqual({ statusCode: 413, error: 'Payload Too Large', message: 'Request body is too large' });
+    });
+
+    it.each([
+      ['text/plain', 'hello'],
+      ['application/x-www-form-urlencoded', 'title=hello'],
+      ['application/xml', '<incident/>'],
+    ])('returns 415 for Content-Type %s', async (contentType, body) => {
+      const res = await http().post('/incidents').set('content-type', contentType).send(body).expect(415);
+
+      expect(res.body).toEqual({
+        statusCode: 415,
+        error: 'Unsupported Media Type',
+        message: 'Content-Type must be application/json',
+      });
+    });
+
+    it('returns a generic 500 without leaking internals when something unexpected fails', async () => {
+      jest.spyOn(repository, 'create').mockRejectedValueOnce(new Error('connect ECONNREFUSED 10.0.0.5:5432'));
+
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(500);
+
+      expect(res.body).toEqual({
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: 'An unexpected error occurred',
+      });
+    });
+
     it('trims whitespace in text fields', async () => {
       const res = await http()
         .post('/incidents')
@@ -230,9 +273,16 @@ describe('Incidents API', () => {
       });
     });
 
-    it('returns 404 for an unknown id and 400 for a malformed id', async () => {
-      await http().get('/incidents/5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00').expect(404);
-      await http().get('/incidents/not-a-uuid').expect(400);
+    it('returns 404 for an unknown id and 400 for a malformed id, in the standard error shape', async () => {
+      const notFound = await http().get('/incidents/5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00').expect(404);
+      expect(notFound.body).toEqual({
+        statusCode: 404,
+        error: 'Not Found',
+        message: 'Incident 5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00 not found',
+      });
+
+      const malformed = await http().get('/incidents/not-a-uuid').expect(400);
+      expect(malformed.body).toMatchObject({ statusCode: 400, error: 'Bad Request' });
     });
   });
 });

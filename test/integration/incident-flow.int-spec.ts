@@ -1,7 +1,9 @@
 import { INestApplication } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
+import { configureHttp } from '../../src/app.setup';
 import { PrismaService } from '../../src/persistence/prisma.service';
 import { eventually, FakeHttpService, truncateIncidents } from './support';
 
@@ -36,7 +38,7 @@ describe('Incident flow (full application, real PostgreSQL + Redis)', () => {
     });
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication({ logger: false });
+    app = configureHttp(moduleRef.createNestApplication<NestExpressApplication>({ logger: false }));
     app.enableShutdownHooks();
     await app.init();
     prisma = app.get(PrismaService);
