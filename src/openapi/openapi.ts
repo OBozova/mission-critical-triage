@@ -117,6 +117,25 @@ export function buildOpenApiDocument() {
     },
   });
 
+  registry.registerPath({
+    method: 'post',
+    path: '/incidents/{id}/escalation/retry',
+    tags: ['Incidents'],
+    summary: 'Re-send a FAILED escalation (operator action)',
+    description:
+      'For use after the escalation destination has been fixed. Only FAILED escalations can be ' +
+      'retried, so this can never cause a second alert for a delivered or in-flight escalation.',
+    security,
+    request: { params: z.object({ id: z.string().uuid() }) },
+    responses: {
+      202: json(IncidentDetail, 'Escalation re-queued (escalationStatus PENDING)'),
+      400: error('Malformed id'),
+      404: error('Incident not found'),
+      409: error('Escalation is not FAILED'),
+      ...common,
+    },
+  });
+
   for (const [path, summary] of [
     ['/health', 'Liveness'],
     ['/health/ready', 'Readiness (database reachable)'],

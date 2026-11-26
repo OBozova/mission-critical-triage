@@ -73,6 +73,9 @@ export abstract class IncidentRepository {
     status: Extract<EscalationStatus, 'SENT' | 'FAILED'>,
   ): Promise<void>;
 
+  /** Operator retry: escalation FAILED -> PENDING. Returns whether it transitioned. */
+  abstract requeueFailedEscalation(id: string): Promise<boolean>;
+
   /** Incidents whose background work should have finished by `olderThan` (used by the reconciler). */
   abstract findStuck(olderThan: Date, limit: number): Promise<StuckIncidents>;
 

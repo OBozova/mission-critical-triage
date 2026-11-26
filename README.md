@@ -85,6 +85,7 @@ All endpoints except `/health*` and `/docs*` need the `x-api-key` header. The fu
 | `GET /incidents` | Overview: paginated, filterable list |
 | `GET /incidents/summary` | Dashboard: counts per state and what needs attention |
 | `GET /incidents/:id` | Full detail of one incident |
+| `POST /incidents/:id/escalation/retry` | Operator action: re-send a `FAILED` escalation once the destination is fixed (`202`; `409` if not `FAILED`, so it can never cause a duplicate alert) |
 | `GET /health`, `GET /health/ready` | Liveness; readiness (database reachable) |
 
 ### `POST /incidents`
@@ -196,8 +197,8 @@ Every transition is a conditional `UPDATE … WHERE <expected state>`, so racing
 ```bash
 npm ci
 npx prisma generate        # typed DB client (needed for type-checking)
-npm test                   # 94 unit + API tests, ~6 s, no Docker needed
-npm run test:integration   # 19 tests against real PostgreSQL + Redis (Testcontainers, needs Docker), ~15 s
+npm test                   # 97 unit + API tests, ~6 s, no Docker needed
+npm run test:integration   # 21 tests against real PostgreSQL + Redis (Testcontainers, needs Docker), ~15 s
 npm run smoke              # 10 end-to-end checks against the running `docker compose` stack
 npm run test:cov           # unit + API tests with coverage
 ```
@@ -309,7 +310,7 @@ I considered two main options: **NestJS** (a structured framework) and **Fastify
 | Risk | Mitigation in this design | Further hardening (production) |
 | --- | --- | --- |
 | **Classifier outage or slowness** stalls or loses submissions | Persist first; 3 s timeout; accept with `201 PENDING_CLASSIFICATION`; background retries with backoff | Circuit breaker so we stop calling a dead service |
-| **Urgent incident never reaches a human** (webhook down, worker crash, classifier down for good) | Escalation retries (8×, exponential); `FAILED` state; **fail-safe manual-triage escalation** when classification is impossible; `/incidents/summary` flags failed and overdue (> 60 s) escalations | Alert on the summary's `attention` block; second channel (SMS/pager) for `FAILED` |
+| **Urgent incident never reaches a human** (webhook down, worker crash, classifier down for good) | Escalation retries (8×, exponential); `FAILED` state; **fail-safe manual-triage escalation** when classification is impossible; `/incidents/summary` flags failed and overdue (> 60 s) escalations; operators can re-send a `FAILED` escalation | Alert on the summary's `attention` block; second channel (SMS/pager) for `FAILED` |
 | **Escalation delaying the user** | The request path never awaits the queue (fire-and-forget after the DB commit); proven by a test with a stalled Redis | – |
 | **DB and queue out of sync** (row committed, job lost; finished job blocking re-enqueue) | DB is the outbox; the reconciler re-enqueues stuck incidents; finished jobs are replaced instead of silently deduplicated | Dedicated outbox table + relay if the reconciler's 30 s delay is too long |
 | **Duplicate incidents / alerts** (client retries, redelivery, several workers) | `Idempotency-Key` + unique constraint; conditional transitions; deterministic job ids; `Idempotency-Key` to the webhook; tested with concurrent requests and 3 workers | Receiver-side dedup is part of the integration contract |
@@ -388,7 +389,7 @@ Yes. I used **Claude Code (Claude Opus)** in VS Code: first as a pair programmer
 
 - **Authentication and audit.** OIDC + RBAC + a read audit log (NEN 7513) instead of a single API key.
 - **Observability.** OpenTelemetry traces across request → job → webhook (carry the request id into job data); metrics for queue depth, escalation latency and classification failure rate; alerts on the summary's `attention` block.
-- **Operator actions.** An endpoint to re-trigger a `FAILED` escalation after the destination is fixed, and to classify an incident manually.
+- **Manual classification** by an operator for `CLASSIFICATION_FAILED` incidents (re-sending `FAILED` escalations already exists).
 - **Rate limiting across instances.** Counters are in memory (correct for one API instance). With several, use a shared (Redis) store and configure Express `trust proxy` so the client IP is used.
 - **Dedicated outbox table**, if the reconciler's 30 s recovery window is too long for lost jobs.
 - **Migrations as a release step** instead of on API start-up, for zero-downtime deployments with several API instances.

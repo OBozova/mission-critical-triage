@@ -322,6 +322,44 @@ describe('Incidents API', () => {
     });
   });
 
+  describe('POST /incidents/:id/escalation/retry', () => {
+    async function urgentIncident() {
+      classifier.willReturn('URGENT');
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+      jobs.escalations.length = 0;
+      return res.body.id as string;
+    }
+
+    it('re-queues a FAILED escalation and returns 202', async () => {
+      const id = await urgentIncident();
+      await repository.markEscalation(id, 'FAILED');
+
+      const res = await http().post(`/incidents/${id}/escalation/retry`).expect(202);
+
+      expect(res.body).toMatchObject({ id, escalationStatus: 'PENDING' });
+      expect(jobs.escalations).toEqual([id]);
+    });
+
+    it('refuses with 409 when the escalation is not FAILED (no double alerts)', async () => {
+      const id = await urgentIncident(); // PENDING: still being delivered
+      const pending = await http().post(`/incidents/${id}/escalation/retry`).expect(409);
+      expect(pending.body.message).toBe(
+        'Escalation is PENDING; only FAILED escalations can be retried',
+      );
+
+      await repository.markEscalation(id, 'SENT');
+      await http().post(`/incidents/${id}/escalation/retry`).expect(409);
+      expect(jobs.escalations).toEqual([]);
+    });
+
+    it('returns 404 for an unknown incident and 400 for a malformed id', async () => {
+      await http()
+        .post('/incidents/5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00/escalation/retry')
+        .expect(404);
+      await http().post('/incidents/nope/escalation/retry').expect(400);
+    });
+  });
+
   describe('GET /incidents/summary', () => {
     it('returns zero-filled counts when there are no incidents', async () => {
       const res = await http().get('/incidents/summary').expect(200);

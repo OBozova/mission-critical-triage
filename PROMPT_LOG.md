@@ -69,6 +69,7 @@ This log covers the prompts I used and what I accepted, changed or rejected. *(K
 - OpenAPI contract + Swagger UI generated from the Zod schemas, with a contract test that validates real responses against it.
 - `X-Request-Id` correlation, access logs without bodies, JSON logs in production.
 - `PROCESS_ROLE=api|worker|all`: API and workers as separate, independently scalable containers.
+- `POST /incidents/:id/escalation/retry`: operators can re-send a `FAILED` escalation; only `FAILED` qualifies (409 otherwise), so it can't cause duplicate alerts.
 - `.gitattributes` (LF) + Prettier formatting in a separate, behaviour-free commit.
 
 **Changed or rejected during the session**
@@ -79,4 +80,4 @@ This log covers the prompts I used and what I accepted, changed or rejected. *(K
 - *Separate worker deployment* was rejected as "next steps" in session 2. Implemented after all, because Nest dynamic modules made it small (`AppModule.forRole`) and it directly answers the scalability criterion.
 - *Not done on purpose:* OIDC/RBAC (needs a real identity provider), a dedicated outbox table (the DB state + reconciler already covers it for this scope), OpenTelemetry. Listed under next steps.
 
-**Verification (per commit):** typecheck, format check, `npm test` (94), `npm run test:integration` (19, real PostgreSQL + Redis), production build, `docker compose up --build --wait` + `npm run smoke` (10/10). Plus targeted checks on the real stack: the fail-safe path end to end; a mutation check on the queue fix (tests fail without it); 120 wrong-key requests → 401 then 429; `--scale worker=3` with 20 concurrent urgent incidents → exactly 20 deliveries.
+**Verification (per commit):** typecheck, format check, `npm test` (97), `npm run test:integration` (21, real PostgreSQL + Redis), production build, `docker compose up --build --wait` + `npm run smoke` (10/10). Plus targeted checks on the real stack: the fail-safe path end to end; a mutation check on the queue fix (tests fail without it); 120 wrong-key requests → 401 then 429; `--scale worker=3` with 20 concurrent urgent incidents → exactly 20 deliveries.

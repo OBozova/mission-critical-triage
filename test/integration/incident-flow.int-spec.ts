@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
 import { configureHttp } from '../../src/app.setup';
+import { IncidentRepository } from '../../src/incidents/domain/incident.repository';
 import { PrismaService } from '../../src/persistence/prisma.service';
 import { eventually, FakeHttpService, truncateIncidents } from './support';
 
@@ -108,6 +109,37 @@ describe('Incident flow (full application, real PostgreSQL + Redis)', () => {
       (i) => i.escalationStatus === 'SENT',
     );
     expect(webhook.requests).toHaveLength(3);
+  });
+
+  it('operator retry re-delivers a FAILED escalation once the destination is back', async () => {
+    classifier.respondWith(200, { urgency: 'Urgent' });
+    webhook.respondWith(503); // destination down
+    const res = await api()
+      .post('/incidents')
+      .set('x-api-key', API_KEY)
+      .send(payload('Patient not breathing in room 12.'))
+      .expect(201);
+    await eventually(
+      () => getIncident(res.body.id),
+      () => webhook.requests.length >= 1,
+    );
+
+    // Simulate the end of the retry budget (8 attempts take ~2 minutes in real time).
+    const repository = app.get(IncidentRepository);
+    await repository.markEscalation(res.body.id, 'FAILED');
+    webhook.respondWith(200); // destination fixed
+    const attemptsBefore = webhook.requests.length;
+
+    await api()
+      .post(`/incidents/${res.body.id}/escalation/retry`)
+      .set('x-api-key', API_KEY)
+      .expect(202);
+
+    await eventually(
+      () => getIncident(res.body.id),
+      (i) => i.escalationStatus === 'SENT',
+    );
+    expect(webhook.requests.length).toBeGreaterThan(attemptsBefore);
   });
 
   it('NORMAL: no escalation is sent', async () => {

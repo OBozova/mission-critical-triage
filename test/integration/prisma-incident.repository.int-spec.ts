@@ -116,6 +116,17 @@ describe('PrismaIncidentRepository (real PostgreSQL)', () => {
     expect(page2).toMatchObject({ total: 3, items: [expect.objectContaining({ id: a.id })] });
   });
 
+  it('re-queues only FAILED escalations', async () => {
+    const { id } = await repository.create(newIncident());
+    await repository.markClassified(id, 'URGENT');
+
+    expect(await repository.requeueFailedEscalation(id)).toBe(false); // PENDING
+    await repository.markEscalation(id, 'FAILED');
+    expect(await repository.requeueFailedEscalation(id)).toBe(true);
+    expect(await repository.requeueFailedEscalation(id)).toBe(false); // already PENDING again
+    expect(await repository.findById(id)).toMatchObject({ escalationStatus: 'PENDING' });
+  });
+
   it('aggregates counts per state for the overview', async () => {
     const urgent = await repository.create(newIncident());
     await repository.markClassified(urgent.id, 'URGENT');

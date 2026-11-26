@@ -107,6 +107,14 @@ export class InMemoryIncidentRepository extends IncidentRepository {
     if (status === 'SENT') incident.escalatedAt = this.now();
   }
 
+  async requeueFailedEscalation(id: string): Promise<boolean> {
+    const incident = this.incidents.get(id);
+    if (!incident || incident.escalationStatus !== 'FAILED') return false;
+    incident.escalationStatus = 'PENDING';
+    incident.updatedAt = this.now();
+    return true;
+  }
+
   async findStuck(olderThan: Date, limit: number): Promise<StuckIncidents> {
     const all = [...this.incidents.values()].filter((i) => i.updatedAt < olderThan);
     return {

@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ClassificationError, Classifier } from '../classification/classifier';
 import { withTimeout } from '../common/with-timeout';
 import { Incident, NewIncident } from './domain/incident';
@@ -148,6 +148,23 @@ export class IncidentsService {
     const incident = await this.repository.findById(id);
     if (!incident) throw new NotFoundException(`Incident ${id} not found`);
     return incident;
+  }
+
+  /**
+   * Operator action after the escalation destination is fixed: FAILED -> PENDING and re-queue.
+   * Only FAILED escalations qualify, so this can never cause a second alert for one that was
+   * already delivered or is still being retried.
+   */
+  async retryEscalation(id: string): Promise<Incident> {
+    const incident = await this.get(id);
+    if (!(await this.repository.requeueFailedEscalation(id))) {
+      throw new ConflictException(
+        `Escalation is ${incident.escalationStatus}; only FAILED escalations can be retried`,
+      );
+    }
+    this.logger.warn(`Escalation retry requested by an operator for incident ${id}`);
+    this.enqueueInBackground(() => this.jobs.enqueueEscalation(id), 'escalation', id);
+    return this.get(id);
   }
 
   /**

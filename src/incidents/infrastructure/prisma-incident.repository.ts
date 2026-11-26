@@ -102,6 +102,14 @@ export class PrismaIncidentRepository extends IncidentRepository {
     });
   }
 
+  async requeueFailedEscalation(id: string): Promise<boolean> {
+    const { count } = await this.prisma.incident.updateMany({
+      where: { id, escalationStatus: 'FAILED' },
+      data: { escalationStatus: 'PENDING' },
+    });
+    return count === 1;
+  }
+
   async findStuck(olderThan: Date, limit: number): Promise<StuckIncidents> {
     const select = { id: true } as const;
     const [pendingClassification, pendingEscalation] = await Promise.all([

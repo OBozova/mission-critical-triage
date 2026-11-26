@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Post,
@@ -58,6 +59,13 @@ export class IncidentsController {
   @Get('summary')
   summary() {
     return this.incidents.summary();
+  }
+
+  /** 202: re-queued; 409: escalation is not FAILED; 404: unknown incident. */
+  @Post(':id/escalation/retry')
+  @HttpCode(202)
+  async retryEscalation(@Param('id', new ParseUUIDPipe()) id: string) {
+    return toIncidentDetail(await this.incidents.retryEscalation(id));
   }
 
   @Get(':id')
