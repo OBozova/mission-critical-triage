@@ -1,8 +1,8 @@
 # Mission-Critical Triage & Incident API
 
-A backend service where healthcare professionals submit incidents. Each incident is validated and stored. Its urgency (`URGENT` / `NORMAL` / `LOW`) comes from an external classification service, and urgent incidents are escalated to an external webhook (Slack, Teams or a control room) **without blocking the response** to the user.
+A backend service where healthcare professionals submit incidents. Each incident is validated and stored. Its urgency (`URGENT` / `NORMAL` / `LOW`) comes from an external classification service, and urgent incidents are escalated to an external webhook (Slack, Teams or a control room) **without blocking or delaying the response** to the user.
 
-Built with **TypeScript, NestJS 11, PostgreSQL (Prisma), Redis (BullMQ), Zod and Jest**.
+Built with **TypeScript, NestJS 11, PostgreSQL (Prisma), Redis (BullMQ), Zod and Jest**. It runs as two independently scalable processes, an HTTP **API** and a queue **worker**, built from one image.
 
 ---
 
@@ -27,23 +27,25 @@ Built with **TypeScript, NestJS 11, PostgreSQL (Prisma), Redis (BullMQ), Zod and
 Requirements: Docker with Compose v2.
 
 ```bash
-docker compose up --build
+docker compose up --build --wait
+npm run smoke        # optional: runs the walkthrough below automatically (needs Node 22)
 ```
 
-This starts five containers:
+| Service           | Port | Purpose                                                                     |
+| ----------------- | ---- | --------------------------------------------------------------------------- |
+| `api`             | 3000 | HTTP API (`PROCESS_ROLE=api`); applies DB migrations on start               |
+| `worker`          | –    | Queue workers + reconciler (`PROCESS_ROLE=worker`); scale with `--scale worker=3` |
+| `postgres`        | 5432 | Durable incident storage (source of truth)                                  |
+| `redis`           | 6379 | Job queue for escalations and classification retries (AOF persistence)     |
+| `mock-classifier` | 4001 | Stand-in for the external urgency classifier (keyword rules)                |
+| `mock-webhook`    | 4002 | Stand-in for Slack/Teams; inspect deliveries at `GET /received`             |
 
-| Service           | Port | Purpose                                                              |
-| ----------------- | ---- | -------------------------------------------------------------------- |
-| `api`             | 3000 | The triage API (applies DB migrations on start)                      |
-| `postgres`        | 5432 | Durable incident storage                                             |
-| `redis`           | 6379 | Job queue for background classification retries and escalations     |
-| `mock-classifier` | 4001 | Stand-in for the external urgency classifier (keyword rules)         |
-| `mock-webhook`    | 4002 | Stand-in for Slack/Teams; inspect deliveries at `GET /received`      |
+**Interactive API docs:** <http://localhost:3000/docs> (OpenAPI JSON at `/docs-json`).
 
 Try it (the demo API key is `local-dev-api-key-change-me`):
 
 ```bash
-# 1. Submit an urgent incident. The mock classifier marks "unresponsive", "bleeding", "oxygen", ... as Urgent.
+# 1. Submit an urgent incident. The mock classifier treats "unresponsive", "bleeding", "oxygen", ... as Urgent.
 curl -i -X POST http://localhost:3000/incidents \
   -H "content-type: application/json" \
   -H "x-api-key: local-dev-api-key-change-me" \
@@ -56,17 +58,18 @@ curl -i -X POST http://localhost:3000/incidents \
     "description":"Central oxygen supply alarm triggered on the ICU wing; pressure dropping.",
     "occurredAt": "2026-01-15T08:30:00Z"
   }'
-# -> 201 Created, "urgency": "URGENT", "escalationStatus": "PENDING"
+# -> 201 Created in ~0.2s, "urgency": "URGENT", "escalationStatus": "PENDING"
 
-# 2. Look at the escalation the worker delivered (contains no health data, see "Privacy")
+# 2. The escalation the worker delivered (contains no health data, see "Privacy")
 curl http://localhost:4002/received
 
-# 3. Overview, filterable by status / urgency / department
+# 3. Overview, filterable by status / urgency / department, and the dashboard summary
 curl -H "x-api-key: local-dev-api-key-change-me" "http://localhost:3000/incidents?urgency=URGENT"
+curl -H "x-api-key: local-dev-api-key-change-me" "http://localhost:3000/incidents/summary"
 # -> "escalationStatus": "SENT"
 ```
 
-To see the failure handling, set `FAILURE_RATE` on `mock-classifier` or `mock-webhook` in [docker-compose.yml](docker-compose.yml) (e.g. `0.5`) and watch `docker compose logs -f api`. Including `[force-error]` in a description makes the classifier always fail for that incident. After the retries run out, the incident is escalated for **manual triage**.
+**See the failure handling.** Set `FAILURE_RATE` on `mock-classifier` or `mock-webhook` in [docker-compose.yml](docker-compose.yml) (e.g. `0.5`) and watch `docker compose logs -f worker`. A description containing `[force-error]` makes the classifier always fail for that incident: it is accepted, retried six times in the background and then escalated for **manual triage** (about a minute).
 
 > **Windows / PowerShell:** use `curl.exe` instead of `curl`, or run the commands in Git Bash.
 
@@ -74,32 +77,44 @@ To see the failure handling, set `FAILURE_RATE` on `mock-classifier` or `mock-we
 
 ## API
 
-All endpoints except `/health` need the `x-api-key` header.
+All endpoints except `/health*` and `/docs*` need the `x-api-key` header. The full contract is at `/docs`.
 
-### `POST /incidents`: submit an incident
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /incidents` | Submit an incident |
+| `GET /incidents` | Overview: paginated, filterable list |
+| `GET /incidents/summary` | Dashboard: counts per state and what needs attention |
+| `GET /incidents/:id` | Full detail of one incident |
+| `GET /health`, `GET /health/ready` | Liveness; readiness (database reachable) |
 
-| Field         | Type   | Rules                                                              |
-| ------------- | ------ | ------------------------------------------------------------------ |
-| `reporter.id`   | string | Staff ID, 2–64 chars `[A-Za-z0-9._-]`                            |
-| `reporter.name` | string | 2–120 chars                                                      |
-| `reporter.role` | enum   | `NURSE`, `PHYSICIAN`, `PARAMEDIC`, `OPERATOR`, `OTHER`           |
-| `department`    | string | 2–100 chars                                                      |
-| `location`      | string | optional, 1–200 chars                                            |
-| `title`         | string | 5–200 chars                                                      |
-| `description`   | string | 10–5000 chars                                                    |
-| `occurredAt`    | string | optional, ISO-8601 with offset, not in the future                |
+### `POST /incidents`
 
-Strings are trimmed. **Unknown fields are rejected** instead of being silently dropped, so a client can't send data (such as a patient ID) that we never meant to store. The body limit is 32 KB.
+| Field           | Type   | Rules                                                    |
+| --------------- | ------ | -------------------------------------------------------- |
+| `reporter.id`   | string | Staff ID, 2–64 chars `[A-Za-z0-9._-]`                    |
+| `reporter.name` | string | 2–120 chars                                              |
+| `reporter.role` | enum   | `NURSE`, `PHYSICIAN`, `PARAMEDIC`, `OPERATOR`, `OTHER`   |
+| `department`    | string | 2–100 chars                                              |
+| `location`      | string | optional, 1–200 chars                                    |
+| `title`         | string | 5–200 chars                                              |
+| `description`   | string | 10–5000 chars                                            |
+| `occurredAt`    | string | optional, ISO-8601 with offset, not in the future        |
 
-Optional header `Idempotency-Key` (8–128 chars): if a client retries after a network error, it gets the original incident back instead of creating a duplicate.
+Strings are trimmed. **Unknown fields are rejected** instead of being silently dropped, so a client can't send data (such as a patient ID) that we never meant to store.
 
-| Status | When                                                                                                 |
-| ------ | ---------------------------------------------------------------------------------------------------- |
-| `201`  | Incident created. `Location` header points to it. Status is `CLASSIFIED`, or `PENDING_CLASSIFICATION` if the classifier was unavailable (retried in the background). |
-| `200`  | Replay of an earlier request with the same `Idempotency-Key`; the original incident is returned.      |
-| `400`  | Validation failed. `details[]` lists every invalid field.                                            |
-| `401`  | Missing or invalid API key.                                                                          |
-| `413`  | Body too large.                                                                                      |
+Optional header `Idempotency-Key` (8–128 chars `[A-Za-z0-9_-]`): a client that retries after a network error gets the original incident back instead of creating a duplicate. This also holds for concurrent retries, which are enforced by a unique constraint.
+
+| Status | When |
+| ------ | ---- |
+| `201`  | Incident created; `Location` header points to it. Status `CLASSIFIED`, or `PENDING_CLASSIFICATION` if the classifier was unavailable (classified in the background). |
+| `200`  | Replay of an earlier request with the same `Idempotency-Key`. |
+| `400`  | Validation failed (`details[]` lists every invalid field), or malformed JSON. |
+| `401`  | Missing or invalid API key. |
+| `413`  | Body larger than 32 KB. |
+| `415`  | `Content-Type` is not `application/json`. |
+| `429`  | Rate limit exceeded (default 120/min per client); see `Retry-After`. |
+
+**Every error has the same shape**, and unexpected errors never leak internals:
 
 ```json
 {
@@ -113,50 +128,66 @@ Optional header `Idempotency-Key` (8–128 chars): if a client retries after a n
 }
 ```
 
-### `GET /incidents`: overview
+Every response carries an `X-Request-Id` (a well-formed incoming id from a gateway is kept), which also appears in the access log.
 
-Query parameters: `status`, `urgency`, `department`, `page` (default 1), `pageSize` (default 20, max 100). Results are newest first and include the status, classification and escalation status of each incident. List rows leave out the free-text description and the reporter's name; the detail endpoint returns those.
+### `GET /incidents` and `GET /incidents/summary`
 
-### `GET /incidents/:id`: full detail
+The list takes `status`, `urgency`, `department`, `page` (default 1) and `pageSize` (default 20, max 100), and returns newest first. Each row shows status, classification and escalation status. **Rows leave out the free-text description and the reporter's name**; the detail endpoint returns those.
 
-`404` if the incident doesn't exist. `400` if the id is not a UUID.
+The summary returns zero-filled counts per status, urgency (including `UNCLASSIFIED`) and escalation status, plus an `attention` block: failed escalations, escalations `PENDING` for more than 60 s (worker down, webhook failing), the oldest pending escalation, and failed classifications.
 
-### `GET /health`, `GET /health/ready`
+### External classifier contract
 
-Liveness check, and a readiness check that includes the database. Neither needs authentication.
+`POST {CLASSIFIER_URL}/classify` with `{ "text": "<title>\n\n<description>" }` (never the reporter's identity). The answer may be `{"urgency":"Urgent"}`, `"Urgent"` or plain `Urgent`, case-insensitive. Any other label, any other JSON shape, an HTML page, a timeout or an HTTP error counts as a failure and is retried. We don't guess, because a wrong urgency is worse than a retry.
 
 ---
 
 ## How it works
 
 ```
-                         ┌──────────────────────── request path (synchronous) ────────────────────────┐
- POST /incidents ──► validate (Zod) ──► INSERT incident (PENDING_CLASSIFICATION) ──► classify (≤3s timeout)
-                                                                                     │
-                     ┌───────────────────────────── success ─────────────────────────┤──── failure ─────────┐
-                     ▼                                                                                       ▼
-          UPDATE → CLASSIFIED (+ escalation PENDING if URGENT)               enqueue classification retry
-          if URGENT: enqueue escalation job (Redis, ≤1s)                     (respond 201, PENDING_CLASSIFICATION)
-                     │
-                     ▼
-                  201 Created  ◄── response is sent here; no webhook call has happened yet
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ API process (PROCESS_ROLE=api)
+ ┌─────────────────────────────────────── request path ───────────────────────────────────────┐
+ POST /incidents ─► validate ─► INSERT (PENDING_CLASSIFICATION, escalation AWAITING_CLASSIFICATION)
+                                   │
+                                   ▼
+                          classify via HTTP (≤3s timeout)
+                 success ┌─────────┴─────────┐ failure
+                         ▼                   ▼
+   UPDATE → CLASSIFIED (escalation       hand "classify-<id>" job to Redis   ┐ fire-and-forget:
+   PENDING if URGENT, else NOT_REQUIRED)                                     │ the response never
+   if URGENT: hand "escalate-<id>" job to Redis ─────────────────────────────┘ waits for Redis
+                         │
+                         ▼
+                   201 Created  ◄── sent here; no webhook call has happened, not even a Redis round trip
+ └─────────────────────────────────────────────────────────────────────────────────────────────┘
 
- Background (BullMQ workers):
-   escalation queue      ──► POST webhook ──► escalation SENT        (8 attempts, exponential backoff → FAILED)
-   classification queue  ──► classify again ──► CLASSIFIED (+ escalate if URGENT)
-                                          └─ all 6 attempts failed ──► CLASSIFICATION_FAILED + escalate for manual triage
-   reconciler (every 30s) ──► re-enqueue incidents stuck in PENDING_* (covers DB-committed-but-enqueue-failed)
+ Worker process (PROCESS_ROLE=worker, scale horizontally)
+   escalation queue      ─► POST webhook ─► escalation SENT        (8 attempts, exponential backoff ─► FAILED)
+   classification queue  ─► classify again ─► CLASSIFIED (+ escalate if URGENT)
+                                         └─ 6 attempts failed ─► CLASSIFICATION_FAILED + escalate for manual triage
+   reconciler (every 30s) ─► re-enqueue incidents whose job was lost (Redis down, crash, finished job)
 ```
 
-**Main design decisions**
+### State model
+
+| `status` | `escalationStatus` | Meaning |
+| --- | --- | --- |
+| `PENDING_CLASSIFICATION` | `AWAITING_CLASSIFICATION` | Stored; classifier unavailable, retrying. Escalation need **unknown**, never reported as "not required". |
+| `CLASSIFIED` | `NOT_REQUIRED` | `NORMAL` or `LOW`. |
+| `CLASSIFIED` | `PENDING` → `SENT` / `FAILED` | `URGENT`; the worker delivers the webhook. |
+| `CLASSIFICATION_FAILED` | `PENDING` → `SENT` / `FAILED` | Classifier down for good. **Fail-safe:** escalated with reason `MANUAL_TRIAGE_REQUIRED`. |
+
+Every transition is a conditional `UPDATE … WHERE <expected state>`, so racing workers, redelivered jobs or a late "failed" event can't apply a transition twice or move a state backwards.
+
+### Main design decisions
 
 - **Persist first, then enrich.** The incident is stored before any external call, so a report is never lost because the classifier, Redis or the webhook is down.
-- **Classification is inline but bounded.** The user gets the urgency immediately in the normal case. The classifier has a 3-second timeout, and if it fails the incident is accepted (`201`) and classified in the background.
-- **Escalation never happens in the request.** The request only writes a job to Redis, with a hard 1-second limit. A worker delivers the webhook and retries it. The escalation status (`PENDING` → `SENT` / `FAILED`) is visible in the overview, so a failed escalation can't go unnoticed.
-- **Fail safe, not fail silent.** If we can't classify an incident, we can't know it isn't urgent. When classification retries run out, the incident is escalated with reason `MANUAL_TRIAGE_REQUIRED`.
-- **Idempotency at every step.** Clients can send an `Idempotency-Key`. Job ids are deterministic (`escalate-<incidentId>`). State transitions are conditional (`UPDATE … WHERE status = 'PENDING_CLASSIFICATION'`). The webhook gets an `Idempotency-Key` header. Retries, redeliveries and the reconciler therefore can't cause duplicate escalations, though delivery to the receiver is at-least-once.
-- **Ports and adapters.** `Classifier`, `Notifier`, `IncidentRepository` and `IncidentJobs` are abstract classes that also act as Nest DI tokens. Production uses HTTP/Prisma/BullMQ adapters and tests use in-memory fakes. Switching Slack for Teams, or the classifier for a batch classifier, means writing one new adapter.
+- **Classification is inline but bounded.** The user normally gets the urgency immediately. The classifier has a 3-second timeout; on failure the incident is still accepted and classified in the background.
+- **Escalation never touches the request path.** The database row is written first and acts as the outbox (`escalationStatus = PENDING`). The job is then handed to Redis *fire-and-forget*: the response doesn't even wait for the Redis write. A test proves that a stalled Redis doesn't delay the response. If the hand-off fails or the process dies, the reconciler re-enqueues from the database.
+- **Fail safe, not fail silent.** If we can't classify an incident, we can't know it isn't urgent, so it goes to a human.
+- **Idempotency at every step.** Client `Idempotency-Key` with a unique constraint; deterministic job ids (`escalate-<incidentId>`) that are *replaced* once finished, so a stuck incident can always be re-enqueued (BullMQ would otherwise silently ignore it); conditional state transitions; and an `Idempotency-Key` header on the webhook. Delivery to the receiver is at-least-once.
+- **Separate, scalable processes.** The API and the workers share one codebase and image but run as separate roles, so a webhook backlog never competes with request handling. Verified with `--scale worker=3`: 20 concurrent urgent incidents gave exactly 20 deliveries.
+- **Ports and adapters.** `Classifier`, `Notifier`, `IncidentRepository` and `IncidentJobs` are abstract classes that also act as Nest DI tokens. Production uses HTTP/Prisma/BullMQ adapters, and tests use in-memory fakes. Replacing Slack with Teams, or the classifier with a batch classifier, means writing one adapter.
 
 ---
 
@@ -164,24 +195,26 @@ Liveness check, and a readiness check that includes the database. Neither needs 
 
 ```bash
 npm ci
-npx prisma generate   # generates the typed DB client (needed for type-checking)
-npm test              # all 67 tests, about 5s, no Docker/DB/Redis needed
-npm run test:unit     # unit tests only (src/**/*.spec.ts)
-npm run test:api      # HTTP-level tests only (test/**/*.e2e-spec.ts)
-npm run test:cov      # with coverage report
+npx prisma generate        # typed DB client (needed for type-checking)
+npm test                   # 94 unit + API tests, ~6 s, no Docker needed
+npm run test:integration   # 19 tests against real PostgreSQL + Redis (Testcontainers, needs Docker), ~15 s
+npm run smoke              # 10 end-to-end checks against the running `docker compose` stack
+npm run test:cov           # unit + API tests with coverage
 ```
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all three layers on every push: typecheck, format check, unit/API tests with coverage, build; integration tests; and `docker compose up --build --wait` followed by the smoke test.
 
 | Layer | What it shows | Files |
 | ----- | ------------- | ----- |
-| **API tests** | Real Nest HTTP stack (routing, validation, status codes, serialisation) with real service logic; DB, classifier and queue replaced by fakes. Covers 201/200/400/404, 9 invalid-payload cases, idempotent replay, classifier outage → 201 + retry, Redis outage → still 201, URGENT → escalation queued but not performed, list filters/pagination, privacy of list rows. | [test/incidents.api.e2e-spec.ts](test/incidents.api.e2e-spec.ts) |
-| **Classifier adapter** | Label mapping, HTTP errors, bad payloads, non-JSON, network error, timeout/abort. Only the text is sent. | [http-classifier.spec.ts](src/classification/http-classifier.spec.ts) |
-| **Webhook adapter** | Payload shape, idempotency header, non-2xx/unreachable → retryable error. | [webhook-notifier.spec.ts](src/escalation/webhook-notifier.spec.ts) |
-| **Escalation worker** | Sends a privacy-minimal message, marks it SENT, no double send on redelivery, retry vs. permanent FAILED. | [escalation.processor.spec.ts](src/incidents/jobs/escalation.processor.spec.ts) |
-| **Classification retry** | Retry → classify → escalate; fail-safe manual-triage escalation after the last attempt; idempotency. | [incidents.service.spec.ts](src/incidents/incidents.service.spec.ts) |
-| **Reconciler** | Re-enqueues only stuck incidents; survives queue errors. | [incident-reconciler.spec.ts](src/incidents/jobs/incident-reconciler.spec.ts) |
-| **Auth / config** | Constant-time API-key check, `@Public` routes, config fails fast, API key required in production. | [api-key.guard.spec.ts](src/auth/api-key.guard.spec.ts), [app-config.spec.ts](src/config/app-config.spec.ts) |
-
-The in-memory repository ([test/support](test/support)) follows the same conditional state transitions as the Prisma implementation. The real Postgres/Redis integration is checked manually with the Docker quick start. See [next steps](#known-limitations--next-steps) for adding Testcontainers.
+| **API tests** | Real Nest HTTP pipeline (the same `configureHttp()` as production) with real service logic; DB, classifier and queue replaced by fakes at their ports. 201/200/400/404/413/415/500, 9 invalid-payload cases, idempotent replay, classifier outage → 201 + retry, **stalled Redis → response still < 500 ms**, URGENT → escalation handed off but not performed, list filters/pagination, summary counts, request ids, privacy of list rows. | [test/incidents.api.e2e-spec.ts](test/incidents.api.e2e-spec.ts) |
+| **Contract** | Real responses are validated against the strict response schemas behind the OpenAPI document, so the docs can't drift. | [test/openapi.e2e-spec.ts](test/openapi.e2e-spec.ts) |
+| **Rate limiting** | 429 shape + `Retry-After`, health exempt, disable switch. | [test/rate-limit.e2e-spec.ts](test/rate-limit.e2e-spec.ts) |
+| **Adapters** | Classifier: label formats, HTTP errors, bad payloads, HTML pages, timeout. Webhook: payload, idempotency header, retryable errors. | [http-classifier.spec.ts](src/classification/http-classifier.spec.ts), [webhook-notifier.spec.ts](src/escalation/webhook-notifier.spec.ts) |
+| **Workers** | Privacy-minimal escalation, no double send, retry vs. permanent FAILED; classification retry, fail-safe; reconciler. | [src/incidents/](src/incidents/) `*.spec.ts` |
+| **Integration: PostgreSQL** | Real migrations; unique idempotency key; **two workers racing to classify → exactly one transition**; SENT never overwritten by a late FAILED; filters/ordering/pagination; summary counts. | [test/integration/prisma-incident.repository.int-spec.ts](test/integration/prisma-incident.repository.int-spec.ts) |
+| **Integration: Redis** | Job dedup, delayed retries, replacement of finished jobs (mutation-checked: fails with a plain `queue.add()`). | [test/integration/bullmq-incident-jobs.int-spec.ts](test/integration/bullmq-incident-jobs.int-spec.ts) |
+| **Integration: full app** | Whole application with real PG + Redis + workers: urgent → webhook delivered without health data, webhook retry with backoff, classifier outage recovery, **3 concurrent submissions with one Idempotency-Key → 1 incident**, API-only process doesn't deliver and a separate worker does. | [test/integration/](test/integration/) |
+| **Smoke** | The README walkthrough against the real containers. | [scripts/smoke.mjs](scripts/smoke.mjs) |
 
 ---
 
@@ -191,7 +224,7 @@ The in-memory repository ([test/support](test/support)) follows the same conditi
 docker compose up -d postgres redis mock-classifier mock-webhook   # dependencies only
 cp .env.example .env
 npm ci && npx prisma generate && npx prisma migrate deploy
-npm run start:dev
+npm run start:dev          # PROCESS_ROLE defaults to "all": API and workers in one process
 ```
 
 ---
@@ -200,24 +233,28 @@ npm run start:dev
 
 ```
 src/
-├── main.ts                       # bootstrap: body limit, shutdown hooks
-├── app.module.ts                 # wiring: config, DB, BullMQ, global API-key guard
+├── main.ts                       # bootstrap per PROCESS_ROLE (HTTP app or worker context), JSON logs in prod
+├── app.module.ts                 # composition per role: config, DB, BullMQ, rate limit, guards
+├── app.setup.ts                  # HTTP pipeline shared with tests: body limit, 415, errors, request ids, /docs
 ├── config/                       # env validated with Zod at boot (fail fast)
 ├── auth/                         # ApiKeyGuard + @Public()
-├── common/                       # ZodValidationPipe, withTimeout
+├── rate-limit/                   # per-client throttling
+├── common/                       # validation pipe, error filter, request logging, withTimeout
+├── openapi/                      # OpenAPI document generated from the Zod schemas
 ├── persistence/                  # PrismaService
 ├── classification/               # Classifier port + HTTP adapter
 ├── escalation/                   # Notifier port + webhook adapter, privacy-minimal message
 ├── health/
 └── incidents/
     ├── domain/                   # Incident model, state enums, repository port
-    ├── http/                     # controller, Zod schemas, presenters (summary vs detail)
+    ├── http/                     # controller, request/response schemas, presenters (summary vs detail)
     ├── infrastructure/           # Prisma repository
-    ├── jobs/                     # BullMQ queues, escalation + classification workers, reconciler
-    └── incidents.service.ts      # use cases: submit, classify, fail-safe
+    ├── jobs/                     # queues, escalation + classification workers, reconciler
+    └── incidents.service.ts      # use cases: submit, classify, fail-safe, summary
 prisma/                           # schema + SQL migrations
 mocks/                            # dependency-free mock classifier and webhook
-test/                             # API tests + fakes/in-memory repository
+scripts/smoke.mjs                 # end-to-end smoke test
+test/                             # API/contract tests, fakes, integration tests (Testcontainers)
 ```
 
 ---
@@ -226,17 +263,19 @@ test/                             # API tests + fakes/in-memory repository
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DATABASE_URL` | – | PostgreSQL connection string (read by Prisma) |
+| `PROCESS_ROLE` | `all` | `api` (HTTP only), `worker` (queues + reconciler, no HTTP) or `all` |
+| `DATABASE_URL` | – (required) | PostgreSQL connection string |
 | `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` | BullMQ backend |
 | `CLASSIFIER_URL` | – (required) | Base URL; the service calls `POST {url}/classify` |
 | `CLASSIFIER_TIMEOUT_MS` | `3000` | Upper bound on classifier latency inside the request |
 | `ESCALATION_WEBHOOK_URL` | – (required) | Full webhook URL |
 | `ESCALATION_TIMEOUT_MS` | `5000` | Per-attempt webhook timeout |
 | `RECONCILE_INTERVAL_MS` | `30000` | Reconciler interval; `0` disables it |
-| `API_KEY` | – | ≥16 chars. **Required when `NODE_ENV=production`**; when unset in development, auth is disabled with a warning |
+| `API_KEY` | – | ≥16 chars. **Required when `NODE_ENV=production`** (except for workers); when unset in development, auth is disabled with a warning |
+| `RATE_LIMIT_PER_MINUTE` | `120` | Requests per minute per client IP; `0` disables |
 | `PORT` | `3000` | HTTP port |
 
-The config is validated at startup, and the service won't start if it's misconfigured.
+All of it is validated at startup: a misconfigured service refuses to start, with a list of what is wrong.
 
 ---
 
@@ -245,15 +284,16 @@ The config is validated at startup, and the service won't start if it's misconfi
 I considered two main options: **NestJS** (a structured framework) and **Fastify + Zod** (a lean HTTP framework where you build the structure yourself). I chose NestJS for these reasons:
 
 1. **The architecture is visible.** This assignment is mostly about integrations: a classifier, a webhook, a queue and a database. Nest's dependency injection lets each integration be a *port* (an abstract class) with a swappable *adapter*. With plain Fastify I would have to build that layer myself (a DI container or manual wiring), and a reviewer would have to learn my own conventions before reading the business logic.
-2. **Testability comes from the framework.** `Test.createTestingModule()` lets the API tests run the real HTTP pipeline (routing, pipes, guards, serialisation) and replace only the external systems. With Fastify, `inject()` is excellent for HTTP tests, but swapping dependencies needs hand-made factories or plugin decoration.
-3. **Background work is a first-class part of the framework.** `@nestjs/bullmq` gives workers (`@Processor`), lifecycle hooks and graceful shutdown that fit the same DI container. This is how escalation stays out of the request path while still being retried and observable. In Fastify the queue, workers and their shutdown would be separate code I'd wire up by hand.
+2. **Testability comes from the framework.** `Test.createTestingModule()` lets the API tests run the real HTTP pipeline (routing, pipes, guards, serialisation) and replace only the external systems. The integration tests boot the *whole* application against real PostgreSQL and Redis the same way. With Fastify, `inject()` is excellent for HTTP tests, but swapping dependencies needs hand-made factories or plugin decoration.
+3. **Background work is a first-class part of the framework.** `@nestjs/bullmq` gives workers (`@Processor`), lifecycle hooks and graceful shutdown that fit the same DI container. Splitting the service into an API process and a worker process took one dynamic module (`AppModule.forRole()`), and the worker runs as a Nest application context without an HTTP server. In Fastify the queue, workers, their shutdown and the role split would be separate code I'd wire up by hand.
 4. **It's familiar to PHP teams.** Nest's modules, providers, guards, pipes and controllers map closely to Symfony's service container and Laravel's service providers, middleware and form requests. For a team that also maintains Laravel/Symfony systems, a Nest codebase is easy to navigate and maintain long-term.
-5. **The cross-cutting pieces have clear places.** Auth (global guard), validation (pipe), health checks and config are each in one well-defined place rather than scattered across route handlers.
+5. **The cross-cutting pieces have clear places.** Auth and rate limiting (global guards), validation (pipe), error format (exception filter), health checks and config each sit in one well-defined place rather than being scattered across route handlers.
 
 **What I gave up, and why it's acceptable here**
 
 - *Raw performance.* Fastify is faster than Express-based Nest. Incident submission is a low-volume, I/O-bound workload where the database and the classifier dominate latency, so framework overhead doesn't matter. If it ever did, Nest can run on Fastify via `@nestjs/platform-fastify` without changing the application code.
-- *More abstraction ("decorator magic").* I kept it in check: validation uses explicit Zod schemas instead of `class-validator` decorators, so the rules are plain, readable data shared by validation and types. The domain and service code don't depend on HTTP or BullMQ.
+- *More abstraction ("decorator magic").* I kept it in check: validation uses explicit Zod schemas instead of `class-validator` decorators, so the rules are plain, readable data shared by validation, types and the OpenAPI document. The domain and service code don't depend on HTTP or BullMQ.
+- *Framework quirks you need to know.* Two showed up in this project: `@Headers()` doesn't accept pipes, and Nest rewrites body-parser `SyntaxError`s into a 400 that echoes the parser's message, before exception filters see them. Both are handled explicitly and covered by tests.
 - *A bit more boilerplate.* For a service that's meant to be maintained for years by more than one developer, a predictable structure is worth more than a few saved files.
 
 **When I would choose plain Fastify instead:** a small single-purpose service, such as a webhook relay or an edge proxy, where throughput matters and there's little business logic to organise.
@@ -268,84 +308,91 @@ I considered two main options: **NestJS** (a structured framework) and **Fastify
 
 | Risk | Mitigation in this design | Further hardening (production) |
 | --- | --- | --- |
-| **Classifier outage or slowness** stalls or loses submissions | Persist first; 3s timeout; accept with `201 PENDING_CLASSIFICATION`; background retries with backoff | Circuit breaker so we stop calling a dead service; alert on queue depth / age of oldest pending incident |
-| **Urgent incident never reaches a human** (webhook down, worker crash, classifier down for good) | Escalation retries (8×, exponential); `escalationStatus` visible in the overview; `FAILED` state; **fail-safe manual-triage escalation** when classification is impossible | A second channel (SMS/pager) for `FAILED`; alert when an escalation stays `PENDING` > N seconds; dead-letter dashboard |
-| **DB and queue get out of sync** (row committed, enqueue lost) | Reconciler re-enqueues stuck `PENDING_*` incidents; deterministic job ids make that safe | Transactional outbox: write the job in the same DB transaction, relay to the queue |
-| **Duplicate incidents / duplicate alerts** (client retries, job redelivery, multiple instances) | `Idempotency-Key` on submit; conditional state transitions; dedup by job id; `Idempotency-Key` sent to the webhook | Receiver-side dedup is part of the integration contract |
-| **Misclassification** (a false "Low" on a real emergency) | Out of the API's control, but the classification and timestamps are stored and visible | Clinical safety review of the classifier; let reporters flag "this is urgent" to override; audit trail; monitoring of downgrade rates |
-| **Abuse / bad input** | Strict schemas (unknown fields rejected), length limits, 32 KB body limit, UUID validation | Rate limiting per client, WAF |
-| **Redis data loss** | AOF persistence enabled; DB is the source of truth and the reconciler rebuilds the queue state | Managed Redis with replication |
+| **Classifier outage or slowness** stalls or loses submissions | Persist first; 3 s timeout; accept with `201 PENDING_CLASSIFICATION`; background retries with backoff | Circuit breaker so we stop calling a dead service |
+| **Urgent incident never reaches a human** (webhook down, worker crash, classifier down for good) | Escalation retries (8×, exponential); `FAILED` state; **fail-safe manual-triage escalation** when classification is impossible; `/incidents/summary` flags failed and overdue (> 60 s) escalations | Alert on the summary's `attention` block; second channel (SMS/pager) for `FAILED` |
+| **Escalation delaying the user** | The request path never awaits the queue (fire-and-forget after the DB commit); proven by a test with a stalled Redis | – |
+| **DB and queue out of sync** (row committed, job lost; finished job blocking re-enqueue) | DB is the outbox; the reconciler re-enqueues stuck incidents; finished jobs are replaced instead of silently deduplicated | Dedicated outbox table + relay if the reconciler's 30 s delay is too long |
+| **Duplicate incidents / alerts** (client retries, redelivery, several workers) | `Idempotency-Key` + unique constraint; conditional transitions; deterministic job ids; `Idempotency-Key` to the webhook; tested with concurrent requests and 3 workers | Receiver-side dedup is part of the integration contract |
+| **Load spikes / backlogs** | API and workers scale independently (`PROCESS_ROLE`); queue absorbs bursts | Autoscale workers on queue depth |
+| **Misclassification** (a false "Low" on a real emergency) | Out of the API's control, but classification and timestamps are stored and visible | Clinical safety review of the classifier; reporter "this is urgent" override; audit trail; monitor downgrade rates |
+| **Abuse / bad input** | Strict schemas (unknown fields rejected), length limits, 32 KB body limit, 415 for non-JSON, rate limiting before auth (throttles key guessing) | Shared rate-limit store across instances, WAF |
+| **Redis data loss** | AOF persistence; DB is the source of truth and the reconciler rebuilds queue state | Managed Redis with replication |
 
 **Privacy risks.** Incident descriptions can contain patient health data, which is a *special category* under GDPR/AVG and falls under NEN 7510 in Dutch healthcare.
 
 | Risk | Mitigation in this design | Further hardening |
 | --- | --- | --- |
-| Health data leaking into chat tools | The escalation message has **only** the incident id, department, location, reporter role and timestamp. No title, description or name. Responders follow the id into the access-controlled system | Signed deep links into the triage UI |
-| Over-sharing with the classifier provider | Only the title + description are sent, never the reporter's identity | Data processing agreement (DPA) with EU data residency; pseudonymise or redact names, BSN numbers and dates before sending (NER-based scrubber) |
-| Health data in logs | Logs contain incident ids and error messages only, never request bodies | Structured logging with a redaction allow-list; log retention policy |
-| Over-broad data in list views | Overview rows omit the description and reporter name | Role-based access (e.g. only the control room sees details) |
-| Unauthorised access | API key (constant-time comparison), required in production | OIDC/SSO with the hospital IdP, RBAC, **audit log of who read which incident** (NEN 7513) |
-| Data at rest / in transit | – (local demo) | TLS everywhere, encrypted volumes or column-level encryption of `description`, backups encrypted |
-| Keeping data forever | – | Retention policy with automatic deletion or anonymisation after N months; data subject request process |
+| Health data leaking into chat tools | The escalation message has **only** the incident id, department, location, reporter role and timestamp. No title, description or name (asserted in unit, integration and smoke tests). Responders follow the id into the access-controlled system | Signed deep links into the triage UI |
+| Over-sharing with the classifier provider | Only title + description are sent, never the reporter's identity (tested) | DPA with EU data residency; redact names, BSN numbers and dates before sending |
+| Health data in logs | Access logs contain method, path, status, duration and request id only, never bodies or query strings; errors never echo input | Log retention policy; redaction allow-list |
+| Over-broad data in list views | Overview rows and summary omit the description and reporter name | Role-based access (e.g. only the control room sees details) |
+| Unauthorised access | API key (constant-time comparison), required in production; rate limiting | OIDC/SSO with the hospital IdP, RBAC, **audit log of who read which incident** (NEN 7513) |
+| Data at rest / in transit | – (local demo) | TLS everywhere, encrypted volumes or column-level encryption of `description`, encrypted backups |
+| Keeping data forever | – | Retention policy with automatic deletion or anonymisation; data subject request process |
 
 ### 2. The batching scenario (50% discount for batches of 100)
 
-**How I would adapt the application.** The design already separates "an incident exists" from "an incident has a classification", and the database is already a durable buffer (`PENDING_CLASSIFICATION`). That makes the change contained:
+**How I would adapt the application.** The design already separates "an incident exists" from "an incident has a classification", the database already is a durable buffer (`PENDING_CLASSIFICATION`), and classification already works in the background. That keeps the change contained:
 
-1. **Stop classifying inline.** `POST /incidents` stores the incident and returns `202 Accepted` with `PENDING_CLASSIFICATION`. The response contract changes, and clients or the UI must handle eventual classification, e.g. by polling `GET /incidents/:id` or receiving a push update.
-2. **Add a `BatchClassifier` adapter and a batch worker.** It *claims* up to 100 pending incidents atomically (`SELECT … FOR UPDATE SKIP LOCKED`, setting a `batchId` / `claimedAt`), sends one batch request, and then calls the existing `markClassified` for each item in the result. Escalation stays exactly as it is.
-3. **Flush on size *or* time.** Send when 100 are waiting **or** when the oldest one has waited `MAX_WAIT` (e.g. 30–60s). Without the time limit, a quiet night shift might wait hours for incident #100.
+1. **Stop classifying inline.** `POST /incidents` stores the incident and returns `202 Accepted` with `PENDING_CLASSIFICATION`. The response contract changes, and clients must handle eventual classification (poll `GET /incidents/:id` or receive a push update).
+2. **Add a `BatchClassifier` adapter and a batch worker** (a new job in the worker role). It *claims* up to 100 pending incidents atomically (`SELECT … FOR UPDATE SKIP LOCKED`, setting a `batchId` / `claimedAt`), sends one batch request, and calls the existing `markClassified` per item. Escalation stays exactly as it is.
+3. **Flush on size *or* time.** Send when 100 are waiting **or** when the oldest has waited `MAX_WAIT` (e.g. 30–60 s). Without the time limit, a quiet night shift might wait hours for incident #100.
 4. **Keep a fast lane for possible emergencies.** This is the most important point. Waiting for a batch delays the classification of a cardiac arrest, which is a patient-safety regression made to save money. Options, which can be combined:
-   - a cheap, local pre-screen (keyword rules, or the reporter's own "urgent" checkbox) that sends suspected-urgent incidents individually at full price;
-   - department-based routing (ER/ICU always go through the fast lane);
-   - treat "unclassified for > N minutes" like a classification failure → manual triage.
+   - a cheap local pre-screen (keyword rules, or the reporter's own "urgent" checkbox) that sends suspected-urgent incidents individually at full price;
+   - department-based routing (ER/ICU always use the fast lane);
+   - treat "unclassified for > N minutes" like a classification failure → manual triage (the fail-safe path already exists).
 
-   The savings stay high because most incidents aren't urgent, and safety isn't traded for cost.
+   Savings stay high because most incidents aren't urgent, and safety isn't traded for cost.
 
 **What could go wrong**
 
 - **Latency for urgent cases.** Covered above. The business has to sign off on the trade-off explicitly.
-- **Partial failures.** The provider returns 97 results and 3 errors, or the whole batch fails. Results must be matched **by our own correlation id per item**, never by position. Failed items go back to pending with their own retry count, so one bad item doesn't block 99 good ones.
-- **Poison messages.** One item (too long, odd encoding) keeps failing the whole batch → split the batch (bisect), isolate the item and send it to manual triage.
-- **Double billing / double processing.** Retrying a timed-out batch that the provider actually processed pays twice. Use a provider-side idempotency key per batch if they offer one, and keep claim tokens so two workers never send the same incident in different batches.
+- **Partial failures.** The provider returns 97 results and 3 errors, or the whole batch fails. Match results **by our own correlation id per item**, never by position. Failed items return to pending with their own retry count, so one bad item doesn't block 99 good ones.
+- **Poison messages.** One item keeps failing the whole batch → split the batch (bisect), isolate the item and send it to manual triage.
+- **Double billing / double processing.** Retrying a timed-out batch that the provider actually processed pays twice. Use a provider-side idempotency key per batch if available, and claim tokens so two workers never send the same incident in different batches.
 - **Crash between "sent" and "results stored".** Persist the `batchId` before sending, so recovery can ask the provider for the result instead of resending.
 - **Discount rules.** Does a batch of 63 (time-limited flush) still get the discount? If not, the time flush costs money, so this needs a cost model per hour of the day.
-- **Async provider APIs.** Batch endpoints are often asynchronous (submit → poll or callback hours later). That needs a callback endpoint (authenticated, idempotent) or a poller, plus SLA monitoring.
-- **Larger blast radius.** One request now carries the health data of 100 incidents, which matters for the DPA and for data exposure if the request is logged or leaked.
-- **Observability.** We need new metrics: batch fill rate, time-to-classification (p95, and separately for the fast lane), cost per incident, and items per state.
+- **Async provider APIs.** Batch endpoints are often asynchronous (submit, then poll or callback much later). That needs an authenticated, idempotent callback endpoint or a poller, plus SLA monitoring.
+- **Larger blast radius.** One request now carries the health data of 100 incidents, which matters for the DPA and if a request is logged or leaked.
+- **Observability.** New metrics: batch fill rate, time-to-classification (p95, separately for the fast lane), cost per incident, items per state.
 
 ### 3. AI-assisted development
 
 > **Note to self: review and personalise this section before submitting.** It describes how this repository was built; adjust it to your own experience and what you changed by hand.
 
-Yes. I used **Claude Code (Claude Opus)** as a pair programmer inside VS Code. The full prompt log is in [PROMPT_LOG.md](PROMPT_LOG.md).
+Yes. I used **Claude Code (Claude Opus)** in VS Code: first as a pair programmer for the design and scaffold, then for an autonomous review-and-improve session against the assignment, working on a separate branch with one commit per change so every change could be reviewed or reverted individually. The full prompt log is in [PROMPT_LOG.md](PROMPT_LOG.md).
 
 **Where it added real value**
 
-- **Choosing the framework.** It helped compare NestJS and plain Fastify against the assignment criteria (see above). I made the final decision.
-- **Scaffolding.** Module layout, Prisma schema and migration, Dockerfile, docker-compose, and dependency-free mock services. This is boilerplate where speed matters more than originality.
-- **Spotting edge cases.** It suggested several reliability measures: the gap between the DB write and the enqueue (→ reconciler), the fail-safe manual-triage escalation when classification is impossible, deterministic job ids, and keeping health data out of the Slack message.
-- **Test breadth.** The table-driven validation cases and the adapter failure modes (timeouts, non-JSON, unexpected labels).
+- **Framework and architecture.** Comparing NestJS with plain Fastify against the assignment's criteria (I made the final decision), and the persist-first / fail-safe / ports-and-adapters design.
+- **Scaffolding.** Module layout, Prisma schema and migrations, Dockerfile, Compose, mock services, CI. Boilerplate where speed matters more than originality.
+- **Finding real bugs during review.** Running the stack and reading logs surfaced issues that the first version's tests didn't catch:
+  - the request still *awaited* the Redis write (up to 1 s), which conflicts with "must not delay";
+  - unclassified incidents showed `escalationStatus: NOT_REQUIRED`, which is wrong in a healthcare overview;
+  - BullMQ silently ignores re-adding a job id that still exists as a *finished* job, so the reconciler could never recover such an incident;
+  - a classifier answering with a bare `Urgent` (as the assignment suggests) would have been treated as a failure.
+- **Test breadth.** Table-driven validation cases, adapter failure modes, Testcontainers integration tests, and the role-split test.
 
 **How I checked the output**
 
-- **I ran everything.** Type-check (`tsc --noEmit`), the full test suite and the production build. The first test run failed: the timeout detection used `instanceof Error`, which doesn't match the `DOMException` that `AbortSignal.timeout()` produces across Jest's realm boundary. It was fixed to check `error.name`, a real bug that only running the tests exposed. It also used a pipe on `@Headers()`, which NestJS doesn't support, and this was caught and rewritten during review.
-- **Architecture.** I checked every external call against the core rule ("escalation must not block") by following the request path line by line. The only Redis call in the request is bounded by a 1s timeout, and a test covers "Redis down → still 201".
-- **Security and privacy.** Reviewed by hand: constant-time API-key comparison, strict schemas rejecting unknown fields, body size limit, no request bodies in logs, and tests that assert the reporter's name and description *don't* appear in the classifier request or the webhook payload.
-- **Reliability.** Each state transition is conditional and covered by an idempotency test (redelivered jobs, replayed submissions, reclassification).
-- **Rejected or changed suggestions.** See [PROMPT_LOG.md](PROMPT_LOG.md).
+- **I ran everything, at every step.** Typecheck, format check, unit/API tests, integration tests against real PostgreSQL and Redis, the production build, and the Docker smoke test, before each commit.
+- **Mutation checks.** For the queue fix, I reverted the fix and confirmed the new integration tests fail (3/3), then restored it, so the tests actually guard the bug.
+- **Behaviour on the real stack, not just in tests.** For example: the fail-safe path end to end (6 failed classifications → `MANUAL_TRIAGE_REQUIRED` escalation delivered); 120 wrong-key requests → 401 then 429; `--scale worker=3` with 20 concurrent urgent incidents → exactly 20 deliveries.
+- **Architecture.** I followed the request path line by line against the core rule ("escalation must not block or delay"). This is how the awaited Redis write was found, and a test with a never-resolving queue now locks that in.
+- **Security and privacy.** Reviewed by hand: constant-time key comparison, strict schemas, no bodies in logs, generic 500s, and tests asserting that the reporter's name and description *don't* appear in the classifier request or the webhook payload.
+- **AI mistakes caught.** A pipe on `@Headers()` (unsupported by Nest); timeout detection via `instanceof Error` (fails across Jest's realm); a migration file with a UTF-8 BOM; Testcontainers 12 requiring a newer Node than the project targets; a smoke-test title containing "Smoke", which the mock classifier correctly marked urgent. All were caught by running things, not by reading.
 
 ---
 
 ## Known limitations & next steps
 
-- **Integration tests against real Postgres and Redis.** Use Testcontainers to run the Prisma repository and the BullMQ round trip in CI. Today these are verified with the Docker quick start.
-- **Transactional outbox** instead of the reconciler, to close the DB/queue gap fully.
-- **Authentication.** OIDC + RBAC + read audit log (NEN 7513) instead of a single API key.
-- **Observability.** OpenTelemetry traces across request → job → webhook; metrics for queue depth, escalation latency and classification failure rate; alerting on stuck `PENDING` escalations.
-- **OpenAPI document** generated from the Zod schemas.
-- **Separate worker deployment.** API and workers currently run in one process; splitting them lets them scale and fail independently.
-- **Rate limiting** per client.
+- **Authentication and audit.** OIDC + RBAC + a read audit log (NEN 7513) instead of a single API key.
+- **Observability.** OpenTelemetry traces across request → job → webhook (carry the request id into job data); metrics for queue depth, escalation latency and classification failure rate; alerts on the summary's `attention` block.
+- **Operator actions.** An endpoint to re-trigger a `FAILED` escalation after the destination is fixed, and to classify an incident manually.
+- **Rate limiting across instances.** Counters are in memory (correct for one API instance). With several, use a shared (Redis) store and configure Express `trust proxy` so the client IP is used.
+- **Dedicated outbox table**, if the reconciler's 30 s recovery window is too long for lost jobs.
+- **Migrations as a release step** instead of on API start-up, for zero-downtime deployments with several API instances.
+- **Data retention** and encryption at rest for `description`.
 
 ---
 
