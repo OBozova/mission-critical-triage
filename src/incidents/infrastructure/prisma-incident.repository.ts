@@ -1,0 +1,140 @@
+import { Injectable } from '@nestjs/common';
+import { Incident as IncidentRow, Prisma } from '@prisma/client';
+import { PrismaService } from '../../persistence/prisma.service';
+import { EscalationStatus, Incident, NewIncident, Urgency } from '../domain/incident';
+import {
+  DuplicateIdempotencyKeyError,
+  IncidentFilter,
+  IncidentRepository,
+  Pagination,
+  StuckIncidents,
+} from '../domain/incident.repository';
+
+@Injectable()
+export class PrismaIncidentRepository extends IncidentRepository {
+  constructor(private readonly prisma: PrismaService) {
+    super();
+  }
+
+  async create(data: NewIncident): Promise<Incident> {
+    try {
+      const row = await this.prisma.incident.create({
+        data: {
+          reporterId: data.reporter.id,
+          reporterName: data.reporter.name,
+          reporterRole: data.reporter.role,
+          department: data.department,
+          location: data.location ?? null,
+          title: data.title,
+          description: data.description,
+          occurredAt: data.occurredAt ?? null,
+          idempotencyKey: data.idempotencyKey ?? null,
+        },
+      });
+      return toDomain(row);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new DuplicateIdempotencyKeyError();
+      }
+      throw error;
+    }
+  }
+
+  async findById(id: string): Promise<Incident | null> {
+    const row = await this.prisma.incident.findUnique({ where: { id } });
+    return row ? toDomain(row) : null;
+  }
+
+  async findByIdempotencyKey(key: string): Promise<Incident | null> {
+    const row = await this.prisma.incident.findUnique({ where: { idempotencyKey: key } });
+    return row ? toDomain(row) : null;
+  }
+
+  async list(filter: IncidentFilter, { page, pageSize }: Pagination) {
+    const where: Prisma.IncidentWhereInput = {
+      status: filter.status,
+      urgency: filter.urgency,
+      department: filter.department,
+    };
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.incident.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      this.prisma.incident.count({ where }),
+    ]);
+    return { items: rows.map(toDomain), total };
+  }
+
+  async markClassified(id: string, urgency: Urgency) {
+    const { count } = await this.prisma.incident.updateMany({
+      where: { id, status: 'PENDING_CLASSIFICATION' },
+      data: {
+        status: 'CLASSIFIED',
+        urgency,
+        escalationStatus: urgency === 'URGENT' ? 'PENDING' : 'NOT_REQUIRED',
+        classifiedAt: new Date(),
+      },
+    });
+    const row = await this.prisma.incident.findUniqueOrThrow({ where: { id } });
+    return { incident: toDomain(row), transitioned: count === 1 };
+  }
+
+  async markClassificationFailed(id: string): Promise<boolean> {
+    const { count } = await this.prisma.incident.updateMany({
+      where: { id, status: 'PENDING_CLASSIFICATION' },
+      data: { status: 'CLASSIFICATION_FAILED', escalationStatus: 'PENDING' },
+    });
+    return count === 1;
+  }
+
+  async markEscalation(id: string, status: Extract<EscalationStatus, 'SENT' | 'FAILED'>): Promise<void> {
+    await this.prisma.incident.updateMany({
+      where: { id, escalationStatus: 'PENDING' },
+      data: { escalationStatus: status, escalatedAt: status === 'SENT' ? new Date() : undefined },
+    });
+  }
+
+  async findStuck(olderThan: Date, limit: number): Promise<StuckIncidents> {
+    const select = { id: true } as const;
+    const [pendingClassification, pendingEscalation] = await Promise.all([
+      this.prisma.incident.findMany({
+        where: { status: 'PENDING_CLASSIFICATION', updatedAt: { lt: olderThan } },
+        select,
+        take: limit,
+        orderBy: { updatedAt: 'asc' },
+      }),
+      this.prisma.incident.findMany({
+        where: { escalationStatus: 'PENDING', updatedAt: { lt: olderThan } },
+        select,
+        take: limit,
+        orderBy: { updatedAt: 'asc' },
+      }),
+    ]);
+    return {
+      pendingClassification: pendingClassification.map((r) => r.id),
+      pendingEscalation: pendingEscalation.map((r) => r.id),
+    };
+  }
+}
+
+function toDomain(row: IncidentRow): Incident {
+  return {
+    id: row.id,
+    reporter: { id: row.reporterId, name: row.reporterName, role: row.reporterRole },
+    department: row.department,
+    location: row.location,
+    title: row.title,
+    description: row.description,
+    occurredAt: row.occurredAt,
+    status: row.status,
+    urgency: row.urgency,
+    escalationStatus: row.escalationStatus,
+    classifiedAt: row.classifiedAt,
+    escalatedAt: row.escalatedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}

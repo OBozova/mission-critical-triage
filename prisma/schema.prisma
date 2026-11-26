@@ -1,0 +1,62 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ReporterRole {
+  NURSE
+  PHYSICIAN
+  PARAMEDIC
+  OPERATOR
+  OTHER
+}
+
+enum IncidentStatus {
+  PENDING_CLASSIFICATION
+  CLASSIFIED
+  CLASSIFICATION_FAILED
+}
+
+enum Urgency {
+  URGENT
+  NORMAL
+  LOW
+}
+
+enum EscalationStatus {
+  NOT_REQUIRED
+  PENDING
+  SENT
+  FAILED
+}
+
+model Incident {
+  id               String           @id @default(uuid()) @db.Uuid
+  reporterId       String           @map("reporter_id")
+  reporterName     String           @map("reporter_name")
+  reporterRole     ReporterRole     @map("reporter_role")
+  department       String
+  location         String?
+  title            String
+  description      String
+  occurredAt       DateTime?        @map("occurred_at")
+  status           IncidentStatus   @default(PENDING_CLASSIFICATION)
+  urgency          Urgency?
+  escalationStatus EscalationStatus @default(NOT_REQUIRED) @map("escalation_status")
+  idempotencyKey   String?          @unique @map("idempotency_key")
+  classifiedAt     DateTime?        @map("classified_at")
+  escalatedAt      DateTime?        @map("escalated_at")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  @@index([createdAt])
+  @@index([status, updatedAt])
+  @@index([escalationStatus, updatedAt])
+  @@index([urgency])
+  @@index([department])
+  @@map("incidents")
+}

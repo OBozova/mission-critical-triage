@@ -1,0 +1,51 @@
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { IncidentsService } from '../incidents.service';
+import { toIncidentDetail, toIncidentSummary } from './incident.presenter';
+import {
+  CreateIncidentBody,
+  createIncidentSchema,
+  idempotencyKeySchema,
+  ListIncidentsQuery,
+  listIncidentsQuerySchema,
+} from './incident.schemas';
+
+@Controller('incidents')
+export class IncidentsController {
+  constructor(private readonly incidents: IncidentsService) {}
+
+  /**
+   * 201 Created  - new incident (classified, or PENDING_CLASSIFICATION if the classifier is down)
+   * 200 OK       - replay of an earlier request with the same Idempotency-Key
+   * 400          - validation errors, with per-field details
+   */
+  @Post()
+  async submit(
+    @Body(new ZodValidationPipe(createIncidentSchema)) body: CreateIncidentBody,
+    @Headers('idempotency-key') rawIdempotencyKey: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    // @Headers() does not support pipes, so the header is validated explicitly.
+    const idempotencyKey = new ZodValidationPipe(idempotencyKeySchema).transform(rawIdempotencyKey);
+    const { incident, created } = await this.incidents.submit(body, idempotencyKey);
+    res.status(created ? 201 : 200);
+    if (created) res.location(`/incidents/${incident.id}`);
+    return toIncidentDetail(incident);
+  }
+
+  @Get()
+  async list(@Query(new ZodValidationPipe(listIncidentsQuerySchema)) query: ListIncidentsQuery) {
+    const { page, pageSize, ...filter } = query;
+    const { items, total } = await this.incidents.list(filter, { page, pageSize });
+    return {
+      data: items.map(toIncidentSummary),
+      meta: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    };
+  }
+
+  @Get(':id')
+  async get(@Param('id', new ParseUUIDPipe()) id: string) {
+    return toIncidentDetail(await this.incidents.get(id));
+  }
+}

@@ -1,0 +1,87 @@
+services:
+  api:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://triage:triage@postgres:5432/triage?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CLASSIFIER_URL: http://mock-classifier:4001
+      CLASSIFIER_TIMEOUT_MS: 3000
+      ESCALATION_WEBHOOK_URL: http://mock-webhook:4002/webhook
+      ESCALATION_TIMEOUT_MS: 5000
+      RECONCILE_INTERVAL_MS: 30000
+      # Local demo key only. In real deployments inject it from a secret manager.
+      API_KEY: local-dev-api-key-change-me
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock-classifier:
+        condition: service_started
+      mock-webhook:
+        condition: service_started
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: triage
+      POSTGRES_PASSWORD: triage
+      POSTGRES_DB: triage
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U triage -d triage"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # Append-only file so queued escalations survive a Redis restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # Stand-in for the external urgency classification API.
+  mock-classifier:
+    image: node:22-alpine
+    command: ["node", "/app/server.js"]
+    volumes:
+      - ./mocks/classifier:/app:ro
+    environment:
+      PORT: 4001
+      LATENCY_MS: 150
+      FAILURE_RATE: 0 # e.g. 0.3 to see background retries in action
+    ports:
+      - "4001:4001"
+
+  # Stand-in for Slack/Teams/control room. Inspect deliveries at http://localhost:4002/received
+  mock-webhook:
+    image: node:22-alpine
+    command: ["node", "/app/server.js"]
+    volumes:
+      - ./mocks/webhook:/app:ro
+    environment:
+      PORT: 4002
+      FAILURE_RATE: 0 # e.g. 0.5 to see escalation retries in action
+    ports:
+      - "4002:4002"
+
+volumes:
+  postgres-data:
+  redis-data:

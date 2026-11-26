@@ -1,0 +1,221 @@
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { Classifier } from '../src/classification/classifier';
+import { IncidentRepository } from '../src/incidents/domain/incident.repository';
+import { IncidentsController } from '../src/incidents/http/incidents.controller';
+import { IncidentsService } from '../src/incidents/incidents.service';
+import { IncidentJobs } from '../src/incidents/jobs/incident-jobs';
+import { FakeClassifier, FakeIncidentJobs, validIncidentPayload } from './support/fakes';
+import { InMemoryIncidentRepository } from './support/in-memory-incident.repository';
+
+/**
+ * API-level tests: real HTTP stack (routing, validation, status codes, serialisation) and real
+ * service logic, with the external systems (DB, classifier, queue) replaced at their ports.
+ */
+describe('Incidents API', () => {
+  let app: INestApplication;
+  let repository: InMemoryIncidentRepository;
+  let classifier: FakeClassifier;
+  let jobs: FakeIncidentJobs;
+
+  beforeEach(async () => {
+    repository = new InMemoryIncidentRepository();
+    classifier = new FakeClassifier();
+    jobs = new FakeIncidentJobs();
+
+    const moduleRef = await Test.createTestingModule({
+      controllers: [IncidentsController],
+      providers: [
+        IncidentsService,
+        { provide: IncidentRepository, useValue: repository },
+        { provide: Classifier, useValue: classifier },
+        { provide: IncidentJobs, useValue: jobs },
+      ],
+    }).compile();
+
+    app = moduleRef.createNestApplication({ logger: false });
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  const http = () => request(app.getHttpServer());
+
+  describe('POST /incidents', () => {
+    it('stores and classifies an incident, returning 201 with a Location header', async () => {
+      classifier.willReturn('NORMAL');
+
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+
+      expect(res.headers.location).toBe(`/incidents/${res.body.id}`);
+      expect(res.body).toMatchObject({
+        status: 'CLASSIFIED',
+        urgency: 'NORMAL',
+        escalationStatus: 'NOT_REQUIRED',
+        reporter: { id: 'EMP-10423', role: 'NURSE' },
+        department: 'Emergency Department',
+      });
+      expect(jobs.escalations).toEqual([]);
+      expect(await repository.findById(res.body.id)).toMatchObject({ status: 'CLASSIFIED' });
+    });
+
+    it('sends only the incident text to the classifier, never the reporter identity', async () => {
+      await http().post('/incidents').send(validIncidentPayload()).expect(201);
+
+      expect(classifier.calls).toEqual([
+        {
+          title: 'Defibrillator failed self-test',
+          description: expect.stringContaining('battery error'),
+        },
+      ]);
+      expect(JSON.stringify(classifier.calls)).not.toContain('Sanne');
+    });
+
+    it('schedules escalation for URGENT incidents without performing it in the request', async () => {
+      classifier.willReturn('URGENT');
+
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+
+      expect(res.body).toMatchObject({ urgency: 'URGENT', escalationStatus: 'PENDING' });
+      expect(jobs.escalations).toEqual([res.body.id]);
+    });
+
+    it('still returns promptly when the queue is unavailable (reconciler picks it up later)', async () => {
+      classifier.willReturn('URGENT');
+      jobs.failWith(new Error('Redis connection refused'));
+
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+
+      expect(res.body).toMatchObject({ urgency: 'URGENT', escalationStatus: 'PENDING' });
+    });
+
+    it('accepts the incident and retries classification in the background when the classifier fails', async () => {
+      classifier.willFail();
+
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+
+      expect(res.body).toMatchObject({ status: 'PENDING_CLASSIFICATION', urgency: null });
+      expect(jobs.classificationRetries).toEqual([res.body.id]);
+    });
+
+    it('returns the original incident with 200 when an Idempotency-Key is replayed', async () => {
+      const first = await http()
+        .post('/incidents')
+        .set('Idempotency-Key', 'device-42-submission-0001')
+        .send(validIncidentPayload())
+        .expect(201);
+      const replay = await http()
+        .post('/incidents')
+        .set('Idempotency-Key', 'device-42-submission-0001')
+        .send(validIncidentPayload())
+        .expect(200);
+
+      expect(replay.body.id).toBe(first.body.id);
+      expect(classifier.calls).toHaveLength(1);
+    });
+
+    it('rejects a malformed Idempotency-Key', async () => {
+      const res = await http()
+        .post('/incidents')
+        .set('Idempotency-Key', 'bad key!')
+        .send(validIncidentPayload())
+        .expect(400);
+      expect(res.body.message).toBe('Validation failed');
+    });
+
+    it.each([
+      ['missing reporter', { reporter: undefined }, 'reporter'],
+      ['unknown reporter role', { reporter: { id: 'EMP-1', name: 'Jan Jansen', role: 'JANITOR' } }, 'reporter.role'],
+      ['invalid reporter id', { reporter: { id: 'x', name: 'Jan Jansen', role: 'NURSE' } }, 'reporter.id'],
+      ['too-short description', { description: 'help' }, 'description'],
+      ['whitespace-only title', { title: '        ' }, 'title'],
+      ['description over 5000 chars', { description: 'a'.repeat(5_001) }, 'description'],
+      ['non-ISO occurredAt', { occurredAt: 'yesterday' }, 'occurredAt'],
+      ['occurredAt in the future', { occurredAt: '2999-01-01T00:00:00Z' }, 'occurredAt'],
+      ['unknown field', { patientBsn: '123456789' }, '(root)'],
+    ])('returns 400 with field details for %s', async (_case, override, field) => {
+      const res = await http().post('/incidents').send(validIncidentPayload(override)).expect(400);
+
+      expect(res.body).toMatchObject({ statusCode: 400, message: 'Validation failed' });
+      expect(res.body.details).toEqual(expect.arrayContaining([expect.objectContaining({ field })]));
+      expect(classifier.calls).toHaveLength(0);
+    });
+
+    it('returns 400 for a non-object body', async () => {
+      await http().post('/incidents').set('content-type', 'application/json').send('[]').expect(400);
+    });
+
+    it('trims whitespace in text fields', async () => {
+      const res = await http()
+        .post('/incidents')
+        .send(validIncidentPayload({ department: '  Radiology  ' }))
+        .expect(201);
+      expect(res.body.department).toBe('Radiology');
+    });
+  });
+
+  describe('GET /incidents', () => {
+    async function seed(urgency: 'URGENT' | 'NORMAL' | 'LOW', department = 'ICU') {
+      classifier.willReturn(urgency);
+      await http().post('/incidents').send(validIncidentPayload({ department })).expect(201);
+    }
+
+    it('lists incidents newest first, without free text or reporter names', async () => {
+      await seed('LOW');
+      await seed('URGENT');
+
+      const res = await http().get('/incidents').expect(200);
+
+      expect(res.body.meta).toEqual({ page: 1, pageSize: 20, total: 2, totalPages: 1 });
+      expect(res.body.data.map((i: { urgency: string }) => i.urgency)).toEqual(['URGENT', 'LOW']);
+      expect(res.body.data[0]).not.toHaveProperty('description');
+      expect(res.body.data[0]).not.toHaveProperty('reporter');
+      expect(res.body.data[0]).toMatchObject({ status: 'CLASSIFIED', escalationStatus: 'PENDING' });
+    });
+
+    it('filters by urgency, status and department, and paginates', async () => {
+      await seed('URGENT', 'ICU');
+      await seed('URGENT', 'Cardiology');
+      await seed('NORMAL', 'ICU');
+
+      const urgent = await http().get('/incidents?urgency=URGENT').expect(200);
+      expect(urgent.body.meta.total).toBe(2);
+
+      const icuUrgent = await http().get('/incidents?urgency=URGENT&department=ICU&status=CLASSIFIED').expect(200);
+      expect(icuUrgent.body.meta.total).toBe(1);
+
+      const page2 = await http().get('/incidents?pageSize=2&page=2').expect(200);
+      expect(page2.body.data).toHaveLength(1);
+      expect(page2.body.meta).toMatchObject({ total: 3, totalPages: 2 });
+    });
+
+    it.each([['urgency=CRITICAL'], ['pageSize=1000'], ['page=0'], ['sort=asc']])(
+      'returns 400 for invalid query %s',
+      async (query) => {
+        await http().get(`/incidents?${query}`).expect(400);
+      },
+    );
+  });
+
+  describe('GET /incidents/:id', () => {
+    it('returns full detail for a single incident', async () => {
+      const created = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+
+      const res = await http().get(`/incidents/${created.body.id}`).expect(200);
+
+      expect(res.body).toMatchObject({
+        id: created.body.id,
+        description: expect.stringContaining('battery error'),
+        reporter: { name: 'Sanne de Vries' },
+      });
+    });
+
+    it('returns 404 for an unknown id and 400 for a malformed id', async () => {
+      await http().get('/incidents/5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00').expect(404);
+      await http().get('/incidents/not-a-uuid').expect(400);
+    });
+  });
+});
