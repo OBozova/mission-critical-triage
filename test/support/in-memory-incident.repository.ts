@@ -7,6 +7,8 @@ import {
 } from '../../src/incidents/domain/incident';
 import {
   DuplicateIdempotencyKeyError,
+  emptyCounts,
+  IncidentCounts,
   IncidentFilter,
   IncidentRepository,
   Pagination,
@@ -116,6 +118,26 @@ export class InMemoryIncidentRepository extends IncidentRepository {
         .filter((i) => i.escalationStatus === 'PENDING')
         .slice(0, limit)
         .map((i) => i.id),
+    };
+  }
+
+  async counts(overdueBefore: Date): Promise<IncidentCounts> {
+    const all = [...this.incidents.values()];
+    const result = emptyCounts();
+    for (const incident of all) {
+      result.total++;
+      result.byStatus[incident.status]++;
+      result.byUrgency[incident.urgency ?? 'UNCLASSIFIED']++;
+      result.byEscalationStatus[incident.escalationStatus]++;
+    }
+    const pending = all
+      .filter((i) => i.escalationStatus === 'PENDING')
+      .map((i) => i.updatedAt)
+      .sort((a, b) => a.getTime() - b.getTime());
+    return {
+      ...result,
+      overdueEscalations: pending.filter((since) => since < overdueBefore).length,
+      oldestPendingEscalationSince: pending[0] ?? null,
     };
   }
 

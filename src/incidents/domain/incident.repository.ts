@@ -1,4 +1,13 @@
-import { EscalationStatus, Incident, IncidentStatus, NewIncident, Urgency } from './incident';
+import {
+  ESCALATION_STATUSES,
+  EscalationStatus,
+  Incident,
+  INCIDENT_STATUSES,
+  IncidentStatus,
+  NewIncident,
+  Urgency,
+  URGENCIES,
+} from './incident';
 
 export interface IncidentFilter {
   status?: IncidentStatus;
@@ -14,6 +23,18 @@ export interface Pagination {
 export interface StuckIncidents {
   pendingClassification: string[];
   pendingEscalation: string[];
+}
+
+export interface IncidentCounts {
+  total: number;
+  byStatus: Record<IncidentStatus, number>;
+  /** `UNCLASSIFIED` counts incidents without an urgency yet (pending or failed classification). */
+  byUrgency: Record<Urgency | 'UNCLASSIFIED', number>;
+  byEscalationStatus: Record<EscalationStatus, number>;
+  /** Escalations still PENDING although they entered that state before `overdueBefore`. */
+  overdueEscalations: number;
+  /** When the longest-waiting PENDING escalation entered that state, or null if none. */
+  oldestPendingEscalationSince: Date | null;
 }
 
 export class DuplicateIdempotencyKeyError extends Error {
@@ -54,4 +75,22 @@ export abstract class IncidentRepository {
 
   /** Incidents whose background work should have finished by `olderThan` (used by the reconciler). */
   abstract findStuck(olderThan: Date, limit: number): Promise<StuckIncidents>;
+
+  /** Aggregated counts for the overview dashboard. */
+  abstract counts(overdueBefore: Date): Promise<IncidentCounts>;
+}
+
+/** Zero-filled count records, so every known state is always present in the response. */
+export function emptyCounts(): Omit<
+  IncidentCounts,
+  'overdueEscalations' | 'oldestPendingEscalationSince'
+> {
+  const zeros = <K extends string>(keys: readonly K[]) =>
+    Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
+  return {
+    total: 0,
+    byStatus: zeros(INCIDENT_STATUSES),
+    byUrgency: zeros([...URGENCIES, 'UNCLASSIFIED'] as const),
+    byEscalationStatus: zeros(ESCALATION_STATUSES),
+  };
 }

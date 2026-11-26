@@ -19,6 +19,9 @@ export interface SubmitResult {
 /** After this long a background enqueue is logged as failed (the reconciler retries it). */
 const ENQUEUE_TIMEOUT_MS = 5_000;
 
+/** A PENDING escalation older than this is reported as overdue in the summary. */
+export const ESCALATION_OVERDUE_MS = 60_000;
+
 @Injectable()
 export class IncidentsService {
   private readonly logger = new Logger(IncidentsService.name);
@@ -121,6 +124,24 @@ export class IncidentsService {
 
   list(filter: IncidentFilter, pagination: Pagination) {
     return this.repository.list(filter, pagination);
+  }
+
+  /**
+   * Counts for the overview, plus what needs a human now: failed escalations and escalations that
+   * have been PENDING longer than `ESCALATION_OVERDUE_MS` (worker down, webhook failing, Redis lost).
+   */
+  async summary() {
+    const counts = await this.repository.counts(new Date(Date.now() - ESCALATION_OVERDUE_MS));
+    const { overdueEscalations, oldestPendingEscalationSince, ...totals } = counts;
+    return {
+      ...totals,
+      attention: {
+        escalationsFailed: counts.byEscalationStatus.FAILED,
+        escalationsOverdue: overdueEscalations,
+        oldestPendingEscalationSince: oldestPendingEscalationSince?.toISOString() ?? null,
+        classificationsFailed: counts.byStatus.CLASSIFICATION_FAILED,
+      },
+    };
   }
 
   async get(id: string): Promise<Incident> {

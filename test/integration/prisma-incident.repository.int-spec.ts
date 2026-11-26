@@ -116,6 +116,34 @@ describe('PrismaIncidentRepository (real PostgreSQL)', () => {
     expect(page2).toMatchObject({ total: 3, items: [expect.objectContaining({ id: a.id })] });
   });
 
+  it('aggregates counts per state for the overview', async () => {
+    const urgent = await repository.create(newIncident());
+    await repository.markClassified(urgent.id, 'URGENT');
+    const low = await repository.create(newIncident());
+    await repository.markClassified(low.id, 'LOW');
+    const failed = await repository.create(newIncident());
+    await repository.markClassificationFailed(failed.id);
+    await repository.create(newIncident()); // still pending
+
+    const counts = await repository.counts(new Date(Date.now() + 60_000));
+
+    expect(counts).toEqual({
+      total: 4,
+      byStatus: { PENDING_CLASSIFICATION: 1, CLASSIFIED: 2, CLASSIFICATION_FAILED: 1 },
+      byUrgency: { URGENT: 1, NORMAL: 0, LOW: 1, UNCLASSIFIED: 2 },
+      byEscalationStatus: {
+        AWAITING_CLASSIFICATION: 1,
+        NOT_REQUIRED: 1,
+        PENDING: 2,
+        SENT: 0,
+        FAILED: 0,
+      },
+      overdueEscalations: 2,
+      oldestPendingEscalationSince: expect.any(Date),
+    });
+    expect((await repository.counts(new Date(0))).overdueEscalations).toBe(0);
+  });
+
   it('finds incidents stuck in background processing', async () => {
     const unclassified = await repository.create(newIncident());
     const urgent = await repository.create(newIncident());

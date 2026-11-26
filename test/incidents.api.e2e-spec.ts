@@ -294,6 +294,60 @@ describe('Incidents API', () => {
     );
   });
 
+  describe('GET /incidents/summary', () => {
+    it('returns zero-filled counts when there are no incidents', async () => {
+      const res = await http().get('/incidents/summary').expect(200);
+
+      expect(res.body).toEqual({
+        total: 0,
+        byStatus: { PENDING_CLASSIFICATION: 0, CLASSIFIED: 0, CLASSIFICATION_FAILED: 0 },
+        byUrgency: { URGENT: 0, NORMAL: 0, LOW: 0, UNCLASSIFIED: 0 },
+        byEscalationStatus: {
+          AWAITING_CLASSIFICATION: 0,
+          NOT_REQUIRED: 0,
+          PENDING: 0,
+          SENT: 0,
+          FAILED: 0,
+        },
+        attention: {
+          escalationsFailed: 0,
+          escalationsOverdue: 0,
+          oldestPendingEscalationSince: null,
+          classificationsFailed: 0,
+        },
+      });
+    });
+
+    it('counts incidents per state and flags escalations that need attention', async () => {
+      classifier.willReturn('URGENT');
+      const overdue = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+      const failed = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+      await http().post('/incidents').send(validIncidentPayload()).expect(201); // fresh, still pending
+      classifier.willReturn('LOW');
+      await http().post('/incidents').send(validIncidentPayload()).expect(201);
+      classifier.willFail();
+      await http().post('/incidents').send(validIncidentPayload()).expect(201);
+
+      const fiveMinutesAgo = new Date(Date.now() - 5 * 60_000);
+      repository.backdate(overdue.body.id, fiveMinutesAgo);
+      await repository.markEscalation(failed.body.id, 'FAILED');
+
+      const res = await http().get('/incidents/summary').expect(200);
+
+      expect(res.body).toMatchObject({
+        total: 5,
+        byStatus: { CLASSIFIED: 4, PENDING_CLASSIFICATION: 1 },
+        byUrgency: { URGENT: 3, LOW: 1, UNCLASSIFIED: 1 },
+        byEscalationStatus: { PENDING: 2, FAILED: 1, NOT_REQUIRED: 1, AWAITING_CLASSIFICATION: 1 },
+        attention: {
+          escalationsFailed: 1,
+          escalationsOverdue: 1,
+          oldestPendingEscalationSince: fiveMinutesAgo.toISOString(),
+        },
+      });
+    });
+  });
+
   describe('GET /incidents/:id', () => {
     it('returns full detail for a single incident', async () => {
       const created = await http().post('/incidents').send(validIncidentPayload()).expect(201);

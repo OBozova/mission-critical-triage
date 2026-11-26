@@ -54,6 +54,12 @@ export class IncidentsController {
     };
   }
 
+  /** Dashboard view: counts per state plus what needs attention. Declared before `:id`. */
+  @Get('summary')
+  summary() {
+    return this.incidents.summary();
+  }
+
   @Get(':id')
   async get(@Param('id', new ParseUUIDPipe()) id: string) {
     return toIncidentDetail(await this.incidents.get(id));
