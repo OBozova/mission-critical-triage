@@ -21,7 +21,8 @@
     "test:cov": "jest --coverage",
     "test:integration": "jest -c jest.integration.config.js",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
-    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\""
+    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\"",
+    "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
     "@nestjs/bullmq": "^11.0.0",
