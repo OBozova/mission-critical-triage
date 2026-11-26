@@ -12,11 +12,12 @@ export const INCIDENT_STATUSES = ['PENDING_CLASSIFICATION', 'CLASSIFIED', 'CLASS
 export type IncidentStatus = (typeof INCIDENT_STATUSES)[number];
 
 /**
- * NOT_REQUIRED -> PENDING -> SENT | FAILED
- * PENDING is entered when an incident is classified URGENT, or when classification failed for good
- * (fail-safe: an incident we could not classify might be urgent, so a human must look at it).
+ * AWAITING_CLASSIFICATION -> NOT_REQUIRED                  (classified NORMAL or LOW)
+ * AWAITING_CLASSIFICATION -> PENDING -> SENT | FAILED      (classified URGENT, or classification failed
+ *                                                          for good: fail-safe, a human must triage it)
+ * Before classification the need for escalation is unknown, so it is never reported as NOT_REQUIRED.
  */
-export const ESCALATION_STATUSES = ['NOT_REQUIRED', 'PENDING', 'SENT', 'FAILED'] as const;
+export const ESCALATION_STATUSES = ['AWAITING_CLASSIFICATION', 'NOT_REQUIRED', 'PENDING', 'SENT', 'FAILED'] as const;
 export type EscalationStatus = (typeof ESCALATION_STATUSES)[number];
 
 export interface Reporter {

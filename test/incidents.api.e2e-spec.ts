@@ -109,7 +109,12 @@ describe('Incidents API', () => {
 
       const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
 
-      expect(res.body).toMatchObject({ status: 'PENDING_CLASSIFICATION', urgency: null });
+      // Escalation need is unknown until classified; it must not be reported as NOT_REQUIRED.
+      expect(res.body).toMatchObject({
+        status: 'PENDING_CLASSIFICATION',
+        urgency: null,
+        escalationStatus: 'AWAITING_CLASSIFICATION',
+      });
       expect(jobs.classificationRetries).toEqual([res.body.id]);
     });
 

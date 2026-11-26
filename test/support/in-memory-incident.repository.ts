@@ -29,7 +29,7 @@ export class InMemoryIncidentRepository extends IncidentRepository {
       occurredAt: data.occurredAt ?? null,
       status: 'PENDING_CLASSIFICATION',
       urgency: null,
-      escalationStatus: 'NOT_REQUIRED',
+      escalationStatus: 'AWAITING_CLASSIFICATION',
       classifiedAt: null,
       escalatedAt: null,
       createdAt: now,
