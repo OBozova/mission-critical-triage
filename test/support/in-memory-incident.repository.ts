@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { EscalationStatus, Incident, NewIncident, Urgency } from '../../src/incidents/domain/incident';
+import {
+  EscalationStatus,
+  Incident,
+  NewIncident,
+  Urgency,
+} from '../../src/incidents/domain/incident';
 import {
   DuplicateIdempotencyKeyError,
   IncidentFilter,
@@ -57,7 +62,10 @@ export class InMemoryIncidentRepository extends IncidentRepository {
       .filter((i) => !filter.department || i.department === filter.department)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     const start = (page - 1) * pageSize;
-    return { items: matching.slice(start, start + pageSize).map((i) => ({ ...i })), total: matching.length };
+    return {
+      items: matching.slice(start, start + pageSize).map((i) => ({ ...i })),
+      total: matching.length,
+    };
   }
 
   async markClassified(id: string, urgency: Urgency) {
@@ -86,7 +94,10 @@ export class InMemoryIncidentRepository extends IncidentRepository {
     return true;
   }
 
-  async markEscalation(id: string, status: Extract<EscalationStatus, 'SENT' | 'FAILED'>): Promise<void> {
+  async markEscalation(
+    id: string,
+    status: Extract<EscalationStatus, 'SENT' | 'FAILED'>,
+  ): Promise<void> {
     const incident = this.require(id);
     if (incident.escalationStatus !== 'PENDING') return;
     incident.escalationStatus = status;
@@ -97,8 +108,14 @@ export class InMemoryIncidentRepository extends IncidentRepository {
   async findStuck(olderThan: Date, limit: number): Promise<StuckIncidents> {
     const all = [...this.incidents.values()].filter((i) => i.updatedAt < olderThan);
     return {
-      pendingClassification: all.filter((i) => i.status === 'PENDING_CLASSIFICATION').slice(0, limit).map((i) => i.id),
-      pendingEscalation: all.filter((i) => i.escalationStatus === 'PENDING').slice(0, limit).map((i) => i.id),
+      pendingClassification: all
+        .filter((i) => i.status === 'PENDING_CLASSIFICATION')
+        .slice(0, limit)
+        .map((i) => i.id),
+      pendingEscalation: all
+        .filter((i) => i.escalationStatus === 'PENDING')
+        .slice(0, limit)
+        .map((i) => i.id),
     };
   }
 

@@ -3,7 +3,10 @@ import { AddressInfo } from 'node:net';
 import { PrismaService } from '../../src/persistence/prisma.service';
 
 export function redisConnection() {
-  return { host: process.env.REDIS_HOST ?? 'localhost', port: Number(process.env.REDIS_PORT ?? 6379) };
+  return {
+    host: process.env.REDIS_HOST ?? 'localhost',
+    port: Number(process.env.REDIS_PORT ?? 6379),
+  };
 }
 
 export async function truncateIncidents(prisma: PrismaService): Promise<void> {
@@ -20,7 +23,10 @@ export async function eventually<T>(
   for (;;) {
     const value = await read();
     if (done(value)) return value;
-    if (Date.now() > deadline) throw new Error(`Condition not met within ${timeoutMs}ms; last value: ${JSON.stringify(value)}`);
+    if (Date.now() > deadline)
+      throw new Error(
+        `Condition not met within ${timeoutMs}ms; last value: ${JSON.stringify(value)}`,
+      );
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }

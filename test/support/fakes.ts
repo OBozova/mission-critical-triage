@@ -1,4 +1,8 @@
-import { ClassificationError, ClassificationInput, Classifier } from '../../src/classification/classifier';
+import {
+  ClassificationError,
+  ClassificationInput,
+  Classifier,
+} from '../../src/classification/classifier';
 import { EscalationMessage, Notifier } from '../../src/escalation/notifier';
 import { Urgency } from '../../src/incidents/domain/incident';
 import { IncidentJobs } from '../../src/incidents/jobs/incident-jobs';
@@ -82,7 +86,8 @@ export function validIncidentPayload(overrides: Record<string, unknown> = {}) {
     department: 'Emergency Department',
     location: 'Trauma bay 2',
     title: 'Defibrillator failed self-test',
-    description: 'The defibrillator in trauma bay 2 shows a battery error during the morning self-test.',
+    description:
+      'The defibrillator in trauma bay 2 shows a battery error during the morning self-test.',
     occurredAt: '2026-01-15T08:30:00Z',
     ...overrides,
   };

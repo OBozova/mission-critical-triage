@@ -90,7 +90,10 @@ export class PrismaIncidentRepository extends IncidentRepository {
     return count === 1;
   }
 
-  async markEscalation(id: string, status: Extract<EscalationStatus, 'SENT' | 'FAILED'>): Promise<void> {
+  async markEscalation(
+    id: string,
+    status: Extract<EscalationStatus, 'SENT' | 'FAILED'>,
+  ): Promise<void> {
     await this.prisma.incident.updateMany({
       where: { id, escalationStatus: 'PENDING' },
       data: { escalationStatus: status, escalatedAt: status === 'SENT' ? new Date() : undefined },

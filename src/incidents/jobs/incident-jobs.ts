@@ -43,17 +43,30 @@ export const CLASSIFICATION_JOB_OPTIONS: JobsOptions = {
 export class BullMqIncidentJobs extends IncidentJobs {
   constructor(
     @InjectQueue(QUEUES.escalation) private readonly escalationQueue: Queue<IncidentJobData>,
-    @InjectQueue(QUEUES.classification) private readonly classificationQueue: Queue<IncidentJobData>,
+    @InjectQueue(QUEUES.classification)
+    private readonly classificationQueue: Queue<IncidentJobData>,
   ) {
     super();
   }
 
   enqueueEscalation(incidentId: string): Promise<boolean> {
-    return this.enqueue(this.escalationQueue, 'escalate', `escalate-${incidentId}`, incidentId, ESCALATION_JOB_OPTIONS);
+    return this.enqueue(
+      this.escalationQueue,
+      'escalate',
+      `escalate-${incidentId}`,
+      incidentId,
+      ESCALATION_JOB_OPTIONS,
+    );
   }
 
   enqueueClassificationRetry(incidentId: string): Promise<boolean> {
-    return this.enqueue(this.classificationQueue, 'classify', `classify-${incidentId}`, incidentId, CLASSIFICATION_JOB_OPTIONS);
+    return this.enqueue(
+      this.classificationQueue,
+      'classify',
+      `classify-${incidentId}`,
+      incidentId,
+      CLASSIFICATION_JOB_OPTIONS,
+    );
   }
 
   /**

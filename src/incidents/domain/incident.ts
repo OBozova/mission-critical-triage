@@ -8,7 +8,11 @@ export type Urgency = (typeof URGENCIES)[number];
  * PENDING_CLASSIFICATION -> CLASSIFIED              (classifier answered)
  * PENDING_CLASSIFICATION -> CLASSIFICATION_FAILED   (all retries exhausted; escalated for manual triage)
  */
-export const INCIDENT_STATUSES = ['PENDING_CLASSIFICATION', 'CLASSIFIED', 'CLASSIFICATION_FAILED'] as const;
+export const INCIDENT_STATUSES = [
+  'PENDING_CLASSIFICATION',
+  'CLASSIFIED',
+  'CLASSIFICATION_FAILED',
+] as const;
 export type IncidentStatus = (typeof INCIDENT_STATUSES)[number];
 
 /**
@@ -17,7 +21,13 @@ export type IncidentStatus = (typeof INCIDENT_STATUSES)[number];
  *                                                          for good: fail-safe, a human must triage it)
  * Before classification the need for escalation is unknown, so it is never reported as NOT_REQUIRED.
  */
-export const ESCALATION_STATUSES = ['AWAITING_CLASSIFICATION', 'NOT_REQUIRED', 'PENDING', 'SENT', 'FAILED'] as const;
+export const ESCALATION_STATUSES = [
+  'AWAITING_CLASSIFICATION',
+  'NOT_REQUIRED',
+  'PENDING',
+  'SENT',
+  'FAILED',
+] as const;
 export type EscalationStatus = (typeof ESCALATION_STATUSES)[number];
 
 export interface Reporter {

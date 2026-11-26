@@ -147,8 +147,16 @@ describe('Incidents API', () => {
 
     it.each([
       ['missing reporter', { reporter: undefined }, 'reporter'],
-      ['unknown reporter role', { reporter: { id: 'EMP-1', name: 'Jan Jansen', role: 'JANITOR' } }, 'reporter.role'],
-      ['invalid reporter id', { reporter: { id: 'x', name: 'Jan Jansen', role: 'NURSE' } }, 'reporter.id'],
+      [
+        'unknown reporter role',
+        { reporter: { id: 'EMP-1', name: 'Jan Jansen', role: 'JANITOR' } },
+        'reporter.role',
+      ],
+      [
+        'invalid reporter id',
+        { reporter: { id: 'x', name: 'Jan Jansen', role: 'NURSE' } },
+        'reporter.id',
+      ],
       ['too-short description', { description: 'help' }, 'description'],
       ['whitespace-only title', { title: '        ' }, 'title'],
       ['description over 5000 chars', { description: 'a'.repeat(5_001) }, 'description'],
@@ -159,18 +167,32 @@ describe('Incidents API', () => {
       const res = await http().post('/incidents').send(validIncidentPayload(override)).expect(400);
 
       expect(res.body).toMatchObject({ statusCode: 400, message: 'Validation failed' });
-      expect(res.body.details).toEqual(expect.arrayContaining([expect.objectContaining({ field })]));
+      expect(res.body.details).toEqual(
+        expect.arrayContaining([expect.objectContaining({ field })]),
+      );
       expect(classifier.calls).toHaveLength(0);
     });
 
     it('returns 400 for a non-object body', async () => {
-      await http().post('/incidents').set('content-type', 'application/json').send('[]').expect(400);
+      await http()
+        .post('/incidents')
+        .set('content-type', 'application/json')
+        .send('[]')
+        .expect(400);
     });
 
     it('returns 400 with a generic message for malformed JSON (no parser internals)', async () => {
-      const res = await http().post('/incidents').set('content-type', 'application/json').send('{"reporter":').expect(400);
+      const res = await http()
+        .post('/incidents')
+        .set('content-type', 'application/json')
+        .send('{"reporter":')
+        .expect(400);
 
-      expect(res.body).toEqual({ statusCode: 400, error: 'Bad Request', message: 'Request body is not valid JSON' });
+      expect(res.body).toEqual({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Request body is not valid JSON',
+      });
     });
 
     it('returns 413 for bodies over 32 KB', async () => {
@@ -179,7 +201,11 @@ describe('Incidents API', () => {
         .send(validIncidentPayload({ description: 'x'.repeat(40_000) }))
         .expect(413);
 
-      expect(res.body).toEqual({ statusCode: 413, error: 'Payload Too Large', message: 'Request body is too large' });
+      expect(res.body).toEqual({
+        statusCode: 413,
+        error: 'Payload Too Large',
+        message: 'Request body is too large',
+      });
     });
 
     it.each([
@@ -187,7 +213,11 @@ describe('Incidents API', () => {
       ['application/x-www-form-urlencoded', 'title=hello'],
       ['application/xml', '<incident/>'],
     ])('returns 415 for Content-Type %s', async (contentType, body) => {
-      const res = await http().post('/incidents').set('content-type', contentType).send(body).expect(415);
+      const res = await http()
+        .post('/incidents')
+        .set('content-type', contentType)
+        .send(body)
+        .expect(415);
 
       expect(res.body).toEqual({
         statusCode: 415,
@@ -197,7 +227,9 @@ describe('Incidents API', () => {
     });
 
     it('returns a generic 500 without leaking internals when something unexpected fails', async () => {
-      jest.spyOn(repository, 'create').mockRejectedValueOnce(new Error('connect ECONNREFUSED 10.0.0.5:5432'));
+      jest
+        .spyOn(repository, 'create')
+        .mockRejectedValueOnce(new Error('connect ECONNREFUSED 10.0.0.5:5432'));
 
       const res = await http().post('/incidents').send(validIncidentPayload()).expect(500);
 
@@ -244,7 +276,9 @@ describe('Incidents API', () => {
       const urgent = await http().get('/incidents?urgency=URGENT').expect(200);
       expect(urgent.body.meta.total).toBe(2);
 
-      const icuUrgent = await http().get('/incidents?urgency=URGENT&department=ICU&status=CLASSIFIED').expect(200);
+      const icuUrgent = await http()
+        .get('/incidents?urgency=URGENT&department=ICU&status=CLASSIFIED')
+        .expect(200);
       expect(icuUrgent.body.meta.total).toBe(1);
 
       const page2 = await http().get('/incidents?pageSize=2&page=2').expect(200);
@@ -274,7 +308,9 @@ describe('Incidents API', () => {
     });
 
     it('returns 404 for an unknown id and 400 for a malformed id, in the standard error shape', async () => {
-      const notFound = await http().get('/incidents/5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00').expect(404);
+      const notFound = await http()
+        .get('/incidents/5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00')
+        .expect(404);
       expect(notFound.body).toEqual({
         statusCode: 404,
         error: 'Not Found',

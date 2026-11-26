@@ -20,7 +20,12 @@ export function configureHttp(app: NestExpressApplication): NestExpressApplicati
   return app;
 }
 
-function handleBodyParserErrors(error: unknown, _req: Request, res: Response, next: NextFunction): void {
+function handleBodyParserErrors(
+  error: unknown,
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
   const body = toBodyParserErrorBody(error);
   if (!body) return next(error);
   res.status(body.statusCode).json(body);
@@ -28,7 +33,9 @@ function handleBodyParserErrors(error: unknown, _req: Request, res: Response, ne
 
 /** 415 instead of a confusing validation error when a client sends form data, XML or plain text. */
 function requireJsonBody(req: Request, res: Response, next: NextFunction): void {
-  const hasBody = Number(req.headers['content-length'] ?? 0) > 0 || req.headers['transfer-encoding'] !== undefined;
+  const hasBody =
+    Number(req.headers['content-length'] ?? 0) > 0 ||
+    req.headers['transfer-encoding'] !== undefined;
   if (['POST', 'PUT', 'PATCH'].includes(req.method) && hasBody && !req.is('application/json')) {
     res.status(415).json({
       statusCode: 415,

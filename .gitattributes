@@ -1,0 +1,2 @@
+# Keep LF everywhere (Docker images, shell scripts and Prettier expect it), even on Windows checkouts.
+* text=auto eol=lf

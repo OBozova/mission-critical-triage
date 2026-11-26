@@ -75,13 +75,18 @@ describe('Incident flow (full application, real PostgreSQL + Redis)', () => {
       .expect(201);
     expect(res.body).toMatchObject({ urgency: 'URGENT', escalationStatus: 'PENDING' });
 
-    const final = await eventually(() => getIncident(res.body.id), (i) => i.escalationStatus === 'SENT');
+    const final = await eventually(
+      () => getIncident(res.body.id),
+      (i) => i.escalationStatus === 'SENT',
+    );
     expect(final.escalatedAt).toEqual(expect.any(String));
 
     expect(webhook.requests).toHaveLength(1);
     const [delivery] = webhook.requests;
     expect(delivery.headers['idempotency-key']).toBe(`incident-${res.body.id}`);
-    expect(delivery.body).toMatchObject({ incident: { incidentId: res.body.id, reason: 'CLASSIFIED_URGENT' } });
+    expect(delivery.body).toMatchObject({
+      incident: { incidentId: res.body.id, reason: 'CLASSIFIED_URGENT' },
+    });
     expect(JSON.stringify(delivery.body)).not.toMatch(/Sanne|unresponsive/);
   });
 
@@ -89,16 +94,31 @@ describe('Incident flow (full application, real PostgreSQL + Redis)', () => {
     classifier.respondWith(200, { urgency: 'Urgent' });
     webhook.thenRespond({ status: 503 }, { status: 502 });
 
-    const res = await api().post('/incidents').set('x-api-key', API_KEY).send(payload('Severe bleeding after fall.')).expect(201);
+    const res = await api()
+      .post('/incidents')
+      .set('x-api-key', API_KEY)
+      .send(payload('Severe bleeding after fall.'))
+      .expect(201);
 
-    await eventually(() => getIncident(res.body.id), (i) => i.escalationStatus === 'SENT');
+    await eventually(
+      () => getIncident(res.body.id),
+      (i) => i.escalationStatus === 'SENT',
+    );
     expect(webhook.requests).toHaveLength(3);
   });
 
   it('NORMAL: no escalation is sent', async () => {
-    const res = await api().post('/incidents').set('x-api-key', API_KEY).send(payload('Medication cart drawer is stuck.')).expect(201);
+    const res = await api()
+      .post('/incidents')
+      .set('x-api-key', API_KEY)
+      .send(payload('Medication cart drawer is stuck.'))
+      .expect(201);
 
-    expect(res.body).toMatchObject({ status: 'CLASSIFIED', urgency: 'NORMAL', escalationStatus: 'NOT_REQUIRED' });
+    expect(res.body).toMatchObject({
+      status: 'CLASSIFIED',
+      urgency: 'NORMAL',
+      escalationStatus: 'NOT_REQUIRED',
+    });
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(webhook.requests).toHaveLength(0);
   });
@@ -106,17 +126,31 @@ describe('Incident flow (full application, real PostgreSQL + Redis)', () => {
   it('classifier outage: accepts the incident, then classifies and escalates it in the background', async () => {
     classifier.thenRespond({ status: 503 }).respondWith(200, { urgency: 'Urgent' });
 
-    const res = await api().post('/incidents').set('x-api-key', API_KEY).send(payload('Oxygen pressure dropping on ward.')).expect(201);
-    expect(res.body).toMatchObject({ status: 'PENDING_CLASSIFICATION', escalationStatus: 'AWAITING_CLASSIFICATION' });
+    const res = await api()
+      .post('/incidents')
+      .set('x-api-key', API_KEY)
+      .send(payload('Oxygen pressure dropping on ward.'))
+      .expect(201);
+    expect(res.body).toMatchObject({
+      status: 'PENDING_CLASSIFICATION',
+      escalationStatus: 'AWAITING_CLASSIFICATION',
+    });
 
-    const final = await eventually(() => getIncident(res.body.id), (i) => i.escalationStatus === 'SENT');
+    const final = await eventually(
+      () => getIncident(res.body.id),
+      (i) => i.escalationStatus === 'SENT',
+    );
     expect(final).toMatchObject({ status: 'CLASSIFIED', urgency: 'URGENT' });
     expect(classifier.requests.length).toBeGreaterThanOrEqual(2);
   });
 
   it('concurrent submissions with the same Idempotency-Key create exactly one incident', async () => {
     const submit = () =>
-      api().post('/incidents').set('x-api-key', API_KEY).set('Idempotency-Key', 'tablet-7-submission-42').send(payload('Fall in corridor, patient conscious.'));
+      api()
+        .post('/incidents')
+        .set('x-api-key', API_KEY)
+        .set('Idempotency-Key', 'tablet-7-submission-42')
+        .send(payload('Fall in corridor, patient conscious.'));
 
     const responses = await Promise.all([submit(), submit(), submit()]);
 
@@ -127,16 +161,32 @@ describe('Incident flow (full application, real PostgreSQL + Redis)', () => {
 
   it('overview reflects status and classification from the database', async () => {
     classifier.respondWith(200, { urgency: 'Low' });
-    await api().post('/incidents').set('x-api-key', API_KEY).send(payload('Typo on the ward whiteboard.')).expect(201);
+    await api()
+      .post('/incidents')
+      .set('x-api-key', API_KEY)
+      .send(payload('Typo on the ward whiteboard.'))
+      .expect(201);
     classifier.respondWith(503);
-    await api().post('/incidents').set('x-api-key', API_KEY).send(payload('Unclear alarm sound in room 3.')).expect(201);
+    await api()
+      .post('/incidents')
+      .set('x-api-key', API_KEY)
+      .send(payload('Unclear alarm sound in room 3.'))
+      .expect(201);
 
     const res = await api().get('/incidents').set('x-api-key', API_KEY).expect(200);
 
     expect(res.body.meta.total).toBe(2);
     expect(res.body.data).toEqual([
-      expect.objectContaining({ status: 'PENDING_CLASSIFICATION', urgency: null, escalationStatus: 'AWAITING_CLASSIFICATION' }),
-      expect.objectContaining({ status: 'CLASSIFIED', urgency: 'LOW', escalationStatus: 'NOT_REQUIRED' }),
+      expect.objectContaining({
+        status: 'PENDING_CLASSIFICATION',
+        urgency: null,
+        escalationStatus: 'AWAITING_CLASSIFICATION',
+      }),
+      expect.objectContaining({
+        status: 'CLASSIFIED',
+        urgency: 'LOW',
+        escalationStatus: 'NOT_REQUIRED',
+      }),
     ]);
   });
 });

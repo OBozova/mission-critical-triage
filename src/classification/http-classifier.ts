@@ -35,7 +35,10 @@ export class HttpClassifier extends Classifier {
       });
     } catch (error) {
       // AbortSignal.timeout() rejects with a DOMException named "TimeoutError".
-      const reason = (error as { name?: string } | null)?.name === 'TimeoutError' ? 'timed out' : 'is unreachable';
+      const reason =
+        (error as { name?: string } | null)?.name === 'TimeoutError'
+          ? 'timed out'
+          : 'is unreachable';
       throw new ClassificationError(`Classifier ${reason}`, { cause: error });
     }
 

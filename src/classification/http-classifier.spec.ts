@@ -6,7 +6,10 @@ const config = { classifierUrl: 'http://classifier.test', classifierTimeoutMs: 5
 const input = { title: 'Patient fall', description: 'Patient fell next to bed, conscious.' };
 
 function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
 }
 
 describe('HttpClassifier', () => {
@@ -41,7 +44,9 @@ describe('HttpClassifier', () => {
 
   it.each([500, 503, 429, 400])('throws ClassificationError on HTTP %i', async (status) => {
     fetchMock.mockResolvedValue(jsonResponse({ error: 'nope' }, status));
-    await expect(classifier.classify(input)).rejects.toThrow(new ClassificationError(`Classifier responded with HTTP ${status}`));
+    await expect(classifier.classify(input)).rejects.toThrow(
+      new ClassificationError(`Classifier responded with HTTP ${status}`),
+    );
   });
 
   it.each([
@@ -54,16 +59,23 @@ describe('HttpClassifier', () => {
     await expect(classifier.classify(input)).resolves.toBe('URGENT');
   });
 
-  it.each([[{ urgency: 'Critical' }], [{ level: 'Urgent' }], [null], [42], ['Critical'], [['Urgent']], ['']])(
-    'throws ClassificationError on unexpected payload %j',
-    async (body) => {
-      fetchMock.mockResolvedValue(jsonResponse(body));
-      await expect(classifier.classify(input)).rejects.toBeInstanceOf(ClassificationError);
-    },
-  );
+  it.each([
+    [{ urgency: 'Critical' }],
+    [{ level: 'Urgent' }],
+    [null],
+    [42],
+    ['Critical'],
+    [['Urgent']],
+    [''],
+  ])('throws ClassificationError on unexpected payload %j', async (body) => {
+    fetchMock.mockResolvedValue(jsonResponse(body));
+    await expect(classifier.classify(input)).rejects.toBeInstanceOf(ClassificationError);
+  });
 
   it('throws ClassificationError on an HTML error page with status 200', async () => {
-    fetchMock.mockResolvedValue(new Response('<html><body>Bad gateway: Urgent maintenance</body></html>', { status: 200 }));
+    fetchMock.mockResolvedValue(
+      new Response('<html><body>Bad gateway: Urgent maintenance</body></html>', { status: 200 }),
+    );
     await expect(classifier.classify(input)).rejects.toThrow('unexpected urgency value');
   });
 

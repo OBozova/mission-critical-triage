@@ -34,7 +34,10 @@ export class IncidentsService {
    * if classification fails, the incident is stored as PENDING_CLASSIFICATION and retried in the
    * background. Escalation is only *enqueued* here; the webhook call happens in a worker.
    */
-  async submit(input: Omit<NewIncident, 'idempotencyKey'>, idempotencyKey?: string): Promise<SubmitResult> {
+  async submit(
+    input: Omit<NewIncident, 'idempotencyKey'>,
+    idempotencyKey?: string,
+  ): Promise<SubmitResult> {
     if (idempotencyKey) {
       const existing = await this.repository.findByIdempotencyKey(idempotencyKey);
       if (existing) return { incident: existing, created: false };
@@ -56,8 +59,14 @@ export class IncidentsService {
       incident = (await this.classify(incident.id)) ?? incident;
     } catch (error) {
       if (!(error instanceof ClassificationError)) throw error;
-      this.logger.warn(`Classification failed for incident ${incident.id}, retrying in background: ${error.message}`);
-      this.enqueueInBackground(() => this.jobs.enqueueClassificationRetry(incident.id), 'classification retry', incident.id);
+      this.logger.warn(
+        `Classification failed for incident ${incident.id}, retrying in background: ${error.message}`,
+      );
+      this.enqueueInBackground(
+        () => this.jobs.enqueueClassificationRetry(incident.id),
+        'classification retry',
+        incident.id,
+      );
     }
 
     return { incident, created: true };
@@ -77,10 +86,17 @@ export class IncidentsService {
       title: incident.title,
       description: incident.description,
     });
-    const { incident: updated, transitioned } = await this.repository.markClassified(incidentId, urgency);
+    const { incident: updated, transitioned } = await this.repository.markClassified(
+      incidentId,
+      urgency,
+    );
 
     if (transitioned && urgency === 'URGENT') {
-      this.enqueueInBackground(() => this.jobs.enqueueEscalation(incidentId), 'escalation', incidentId);
+      this.enqueueInBackground(
+        () => this.jobs.enqueueEscalation(incidentId),
+        'escalation',
+        incidentId,
+      );
     }
     return updated;
   }
@@ -92,8 +108,14 @@ export class IncidentsService {
   async handleClassificationExhausted(incidentId: string): Promise<void> {
     const transitioned = await this.repository.markClassificationFailed(incidentId);
     if (transitioned) {
-      this.logger.error(`Classification exhausted for incident ${incidentId}; escalating for manual triage`);
-      this.enqueueInBackground(() => this.jobs.enqueueEscalation(incidentId), 'escalation', incidentId);
+      this.logger.error(
+        `Classification exhausted for incident ${incidentId}; escalating for manual triage`,
+      );
+      this.enqueueInBackground(
+        () => this.jobs.enqueueEscalation(incidentId),
+        'escalation',
+        incidentId,
+      );
     }
   }
 
@@ -113,7 +135,11 @@ export class IncidentsService {
    * database (escalationStatus PENDING / status PENDING_CLASSIFICATION acts as an outbox): if the
    * enqueue fails or the process dies, the reconciler re-enqueues the incident.
    */
-  private enqueueInBackground(enqueue: () => Promise<boolean>, what: string, incidentId: string): void {
+  private enqueueInBackground(
+    enqueue: () => Promise<boolean>,
+    what: string,
+    incidentId: string,
+  ): void {
     let pending: Promise<boolean>;
     try {
       pending = enqueue();

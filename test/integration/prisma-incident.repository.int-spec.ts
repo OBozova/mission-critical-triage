@@ -38,16 +38,19 @@ describe('PrismaIncidentRepository (real PostgreSQL)', () => {
   it('enforces idempotency keys with a unique constraint', async () => {
     const first = await repository.create(newIncident({ idempotencyKey: 'key-0000001' }));
 
-    await expect(repository.create(newIncident({ idempotencyKey: 'key-0000001' }))).rejects.toBeInstanceOf(
-      DuplicateIdempotencyKeyError,
-    );
+    await expect(
+      repository.create(newIncident({ idempotencyKey: 'key-0000001' })),
+    ).rejects.toBeInstanceOf(DuplicateIdempotencyKeyError);
     expect((await repository.findByIdempotencyKey('key-0000001'))?.id).toBe(first.id);
   });
 
   it('classifies only once, even when two workers race', async () => {
     const { id } = await repository.create(newIncident());
 
-    const results = await Promise.all([repository.markClassified(id, 'URGENT'), repository.markClassified(id, 'LOW')]);
+    const results = await Promise.all([
+      repository.markClassified(id, 'URGENT'),
+      repository.markClassified(id, 'LOW'),
+    ]);
 
     expect(results.filter((r) => r.transitioned)).toHaveLength(1);
     const stored = await repository.findById(id);
@@ -63,7 +66,10 @@ describe('PrismaIncidentRepository (real PostgreSQL)', () => {
     await repository.markEscalation(id, 'SENT');
     await repository.markEscalation(id, 'FAILED'); // late failure event must not overwrite SENT
 
-    expect(await repository.findById(id)).toMatchObject({ escalationStatus: 'SENT', escalatedAt: expect.any(Date) });
+    expect(await repository.findById(id)).toMatchObject({
+      escalationStatus: 'SENT',
+      escalatedAt: expect.any(Date),
+    });
   });
 
   it('fails safe: CLASSIFICATION_FAILED puts the escalation in PENDING, only from PENDING_CLASSIFICATION', async () => {
@@ -77,7 +83,10 @@ describe('PrismaIncidentRepository (real PostgreSQL)', () => {
       status: 'CLASSIFICATION_FAILED',
       escalationStatus: 'PENDING',
     });
-    expect(await repository.findById(classified.id)).toMatchObject({ status: 'CLASSIFIED', urgency: 'LOW' });
+    expect(await repository.findById(classified.id)).toMatchObject({
+      status: 'CLASSIFIED',
+      urgency: 'LOW',
+    });
   });
 
   it('lists newest first with filters and pagination', async () => {
@@ -91,10 +100,16 @@ describe('PrismaIncidentRepository (real PostgreSQL)', () => {
     expect(all.items.map((i) => i.id)).toEqual([c.id, b.id, a.id]);
     expect(all.total).toBe(3);
 
-    const urgentIcu = await repository.list({ urgency: 'URGENT', department: 'ICU' }, { page: 1, pageSize: 10 });
+    const urgentIcu = await repository.list(
+      { urgency: 'URGENT', department: 'ICU' },
+      { page: 1, pageSize: 10 },
+    );
     expect(urgentIcu.items.map((i) => i.id)).toEqual([a.id]);
 
-    const pending = await repository.list({ status: 'PENDING_CLASSIFICATION' }, { page: 1, pageSize: 10 });
+    const pending = await repository.list(
+      { status: 'PENDING_CLASSIFICATION' },
+      { page: 1, pageSize: 10 },
+    );
     expect(pending.items.map((i) => i.id)).toEqual([b.id]);
 
     const page2 = await repository.list({}, { page: 2, pageSize: 2 });
@@ -113,6 +128,9 @@ describe('PrismaIncidentRepository (real PostgreSQL)', () => {
 
     expect(stuck.pendingClassification).toEqual([unclassified.id]);
     expect(stuck.pendingEscalation).toEqual([urgent.id]);
-    expect(await repository.findStuck(new Date(0), 10)).toEqual({ pendingClassification: [], pendingEscalation: [] });
+    expect(await repository.findStuck(new Date(0), 10)).toEqual({
+      pendingClassification: [],
+      pendingEscalation: [],
+    });
   });
 });

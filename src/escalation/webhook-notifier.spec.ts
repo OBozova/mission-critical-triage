@@ -2,7 +2,10 @@ import { AppConfig } from '../config/app-config';
 import { EscalationMessage, NotificationError } from './notifier';
 import { WebhookNotifier, formatText } from './webhook-notifier';
 
-const config = { escalationWebhookUrl: 'http://hooks.test/incident', escalationTimeoutMs: 50 } as AppConfig;
+const config = {
+  escalationWebhookUrl: 'http://hooks.test/incident',
+  escalationTimeoutMs: 50,
+} as AppConfig;
 const message: EscalationMessage = {
   incidentId: '7d6f3c1e-0000-4000-8000-000000000001',
   reason: 'CLASSIFIED_URGENT',
@@ -38,7 +41,9 @@ describe('WebhookNotifier', () => {
 
   it('throws NotificationError on non-2xx so the job is retried', async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 502 }));
-    await expect(notifier.notify(message)).rejects.toThrow(new NotificationError('Escalation webhook responded with HTTP 502'));
+    await expect(notifier.notify(message)).rejects.toThrow(
+      new NotificationError('Escalation webhook responded with HTTP 502'),
+    );
   });
 
   it('throws NotificationError when the destination is unreachable', async () => {
@@ -47,8 +52,8 @@ describe('WebhookNotifier', () => {
   });
 
   it('words manual-triage escalations differently', () => {
-    expect(formatText({ ...message, reason: 'MANUAL_TRIAGE_REQUIRED', urgency: null, location: null })).toContain(
-      'manual triage required in ICU.',
-    );
+    expect(
+      formatText({ ...message, reason: 'MANUAL_TRIAGE_REQUIRED', urgency: null, location: null }),
+    ).toContain('manual triage required in ICU.');
   });
 });

@@ -33,15 +33,24 @@ export abstract class IncidentRepository {
   abstract create(data: NewIncident): Promise<Incident>;
   abstract findById(id: string): Promise<Incident | null>;
   abstract findByIdempotencyKey(key: string): Promise<Incident | null>;
-  abstract list(filter: IncidentFilter, pagination: Pagination): Promise<{ items: Incident[]; total: number }>;
+  abstract list(
+    filter: IncidentFilter,
+    pagination: Pagination,
+  ): Promise<{ items: Incident[]; total: number }>;
 
   /** PENDING_CLASSIFICATION -> CLASSIFIED. `transitioned` is false if another actor got there first. */
-  abstract markClassified(id: string, urgency: Urgency): Promise<{ incident: Incident; transitioned: boolean }>;
+  abstract markClassified(
+    id: string,
+    urgency: Urgency,
+  ): Promise<{ incident: Incident; transitioned: boolean }>;
 
   /** PENDING_CLASSIFICATION -> CLASSIFICATION_FAILED with escalation PENDING. Returns whether it transitioned. */
   abstract markClassificationFailed(id: string): Promise<boolean>;
 
-  abstract markEscalation(id: string, status: Extract<EscalationStatus, 'SENT' | 'FAILED'>): Promise<void>;
+  abstract markEscalation(
+    id: string,
+    status: Extract<EscalationStatus, 'SENT' | 'FAILED'>,
+  ): Promise<void>;
 
   /** Incidents whose background work should have finished by `olderThan` (used by the reconciler). */
   abstract findStuck(olderThan: Date, limit: number): Promise<StuckIncidents>;

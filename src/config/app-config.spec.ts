@@ -23,7 +23,9 @@ describe('loadConfig', () => {
 
   it('requires an API key in production', () => {
     expect(() => loadConfig({ ...base, NODE_ENV: 'production' })).toThrow(/API_KEY is required/);
-    expect(loadConfig({ ...base, NODE_ENV: 'production', API_KEY: 'x'.repeat(32) }).apiKey).toHaveLength(32);
+    expect(
+      loadConfig({ ...base, NODE_ENV: 'production', API_KEY: 'x'.repeat(32) }).apiKey,
+    ).toHaveLength(32);
   });
 
   it('rejects short API keys', () => {

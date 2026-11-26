@@ -23,13 +23,17 @@ export class ClassificationProcessor extends WorkerHost {
     if (!job) return;
     const maxAttempts = job.opts.attempts ?? 1;
     if (job.attemptsMade < maxAttempts) {
-      this.logger.warn(`Classification attempt ${job.attemptsMade}/${maxAttempts} failed for ${job.data.incidentId}: ${error.message}`);
+      this.logger.warn(
+        `Classification attempt ${job.attemptsMade}/${maxAttempts} failed for ${job.data.incidentId}: ${error.message}`,
+      );
       return;
     }
     try {
       await this.incidents.handleClassificationExhausted(job.data.incidentId);
     } catch (handleError) {
-      this.logger.error(`Could not fail-safe incident ${job.data.incidentId}: ${(handleError as Error).message}`);
+      this.logger.error(
+        `Could not fail-safe incident ${job.data.incidentId}: ${(handleError as Error).message}`,
+      );
     }
   }
 }

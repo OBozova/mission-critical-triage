@@ -20,7 +20,8 @@
     "test:api": "jest test",
     "test:cov": "jest --coverage",
     "test:integration": "jest -c jest.integration.config.js",
-    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\""
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\""
   },
   "dependencies": {
     "@nestjs/bullmq": "^11.0.0",

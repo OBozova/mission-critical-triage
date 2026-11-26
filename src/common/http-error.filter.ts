@@ -1,4 +1,11 @@
-import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import {
+  ArgumentsHost,
+  Catch,
+  ExceptionFilter,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
 import type { Response } from 'express';
 import { STATUS_CODES } from 'node:http';
 
@@ -35,7 +42,10 @@ export class HttpErrorFilter implements ExceptionFilter {
     const response = host.switchToHttp().getResponse<Response>();
     const body = this.toErrorBody(exception);
     if (body.statusCode >= 500) {
-      this.logger.error('Unhandled error', exception instanceof Error ? exception.stack : String(exception));
+      this.logger.error(
+        'Unhandled error',
+        exception instanceof Error ? exception.stack : String(exception),
+      );
     }
     response.status(body.statusCode).json(body);
   }
@@ -44,8 +54,10 @@ export class HttpErrorFilter implements ExceptionFilter {
     if (exception instanceof HttpException) {
       const statusCode = exception.getStatus();
       const payload = exception.getResponse();
-      const raw = typeof payload === 'string' ? payload : (payload as { message?: unknown }).message;
-      const details = typeof payload === 'object' ? (payload as { details?: unknown[] }).details : undefined;
+      const raw =
+        typeof payload === 'string' ? payload : (payload as { message?: unknown }).message;
+      const details =
+        typeof payload === 'object' ? (payload as { details?: unknown[] }).details : undefined;
       return {
         statusCode,
         error: STATUS_CODES[statusCode] ?? 'Error',
