@@ -38,6 +38,14 @@ describe('loadConfig', () => {
     ).toHaveLength(32);
   });
 
+  it('does not require an API key for a worker, which serves no HTTP', () => {
+    expect(loadConfig({ ...base, NODE_ENV: 'production', PROCESS_ROLE: 'worker' })).toMatchObject({
+      processRole: 'worker',
+      apiKey: undefined,
+    });
+    expect(() => loadConfig({ ...base, PROCESS_ROLE: 'scheduler' })).toThrow(/PROCESS_ROLE/);
+  });
+
   it('rejects short API keys', () => {
     expect(() => loadConfig({ ...base, API_KEY: 'short' })).toThrow(/at least 16/);
   });

@@ -38,7 +38,9 @@ describe('Incident flow (full application, real PostgreSQL + Redis)', () => {
       RATE_LIMIT_PER_MINUTE: '0', // the tests poll a lot; rate limiting has its own test
     });
 
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule.forRole('all')],
+    }).compile();
     app = configureHttp(moduleRef.createNestApplication<NestExpressApplication>({ logger: false }));
     app.enableShutdownHooks();
     await app.init();

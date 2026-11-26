@@ -1,19 +1,27 @@
+# Settings shared by the API and the worker (same image, different PROCESS_ROLE).
+x-app-environment: &app-environment
+  NODE_ENV: production
+  DATABASE_URL: postgresql://triage:triage@postgres:5432/triage?schema=public
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  CLASSIFIER_URL: http://mock-classifier:4001
+  CLASSIFIER_TIMEOUT_MS: 3000
+  ESCALATION_WEBHOOK_URL: http://mock-webhook:4002/webhook
+  ESCALATION_TIMEOUT_MS: 5000
+  RECONCILE_INTERVAL_MS: 30000
+
 services:
+  # HTTP API: validates, stores, classifies inline and enqueues jobs. Applies DB migrations on start.
   api:
     build: .
+    image: mission-critical-triage:local
     ports:
       - "3000:3000"
     environment:
-      NODE_ENV: production
+      <<: *app-environment
+      PROCESS_ROLE: api
       PORT: 3000
-      DATABASE_URL: postgresql://triage:triage@postgres:5432/triage?schema=public
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      CLASSIFIER_URL: http://mock-classifier:4001
-      CLASSIFIER_TIMEOUT_MS: 3000
-      ESCALATION_WEBHOOK_URL: http://mock-webhook:4002/webhook
-      ESCALATION_TIMEOUT_MS: 5000
-      RECONCILE_INTERVAL_MS: 30000
+      RATE_LIMIT_PER_MINUTE: 120
       # Local demo key only. In real deployments inject it from a secret manager.
       API_KEY: local-dev-api-key-change-me
     depends_on:
@@ -31,6 +39,19 @@ services:
       timeout: 3s
       retries: 12
       start_period: 10s
+    restart: unless-stopped
+
+  # Queue workers (classification retries, escalations) + reconciler. No HTTP server.
+  # Scale independently of the API: docker compose up -d --scale worker=3
+  worker:
+    image: mission-critical-triage:local
+    command: ["node", "dist/main.js"] # no migrations here: the api service applies them
+    environment:
+      <<: *app-environment
+      PROCESS_ROLE: worker
+    depends_on:
+      api:
+        condition: service_healthy # schema migrated, same image built
     restart: unless-stopped
 
   postgres:
