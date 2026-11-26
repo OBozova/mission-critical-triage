@@ -2,6 +2,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import type { NextFunction, Request, Response } from 'express';
 import { HttpErrorFilter, toBodyParserErrorBody } from './common/http-error.filter';
+import { requestLogging } from './common/request-logging.middleware';
 import { buildOpenApiDocument } from './openapi/openapi';
 
 /** Incidents are short text; a small limit protects against oversized or abusive payloads (413). */
@@ -13,6 +14,8 @@ export const JSON_BODY_LIMIT = '32kb';
  */
 export function configureHttp(app: NestExpressApplication): NestExpressApplication {
   app.disable('x-powered-by');
+  // First, so even requests rejected by the body parser get a request id and a log line.
+  app.use(requestLogging);
   app.useBodyParser('json', { limit: JSON_BODY_LIMIT });
   // Must come right after the parser: Nest would otherwise turn a JSON SyntaxError into a 400 that
   // echoes the parser's message to the client.

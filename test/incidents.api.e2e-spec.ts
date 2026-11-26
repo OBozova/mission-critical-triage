@@ -294,6 +294,34 @@ describe('Incidents API', () => {
     );
   });
 
+  describe('request correlation', () => {
+    it('returns a generated X-Request-Id on every response, including errors', async () => {
+      const ok = await http().get('/incidents').expect(200);
+      const tooLarge = await http()
+        .post('/incidents')
+        .send(validIncidentPayload({ description: 'x'.repeat(40_000) }))
+        .expect(413);
+
+      expect(ok.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+      expect(tooLarge.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+      expect(ok.headers['x-request-id']).not.toBe(tooLarge.headers['x-request-id']);
+    });
+
+    it('propagates a well-formed incoming X-Request-Id and replaces a malformed one', async () => {
+      const kept = await http()
+        .get('/incidents')
+        .set('X-Request-Id', 'gateway-abc.123')
+        .expect(200);
+      expect(kept.headers['x-request-id']).toBe('gateway-abc.123');
+
+      const replaced = await http()
+        .get('/incidents')
+        .set('X-Request-Id', 'bad id with spaces')
+        .expect(200);
+      expect(replaced.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+    });
+  });
+
   describe('GET /incidents/summary', () => {
     it('returns zero-filled counts when there are no incidents', async () => {
       const res = await http().get('/incidents/summary').expect(200);
