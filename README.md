@@ -20,6 +20,8 @@ Built with **TypeScript, NestJS 11, PostgreSQL (Prisma), Redis (BullMQ), Zod and
 10. [Known limitations & next steps](#known-limitations--next-steps)
 11. [AI-assisted development](#ai-assisted-development)
 
+See also **[TRADEOFFS.md](TRADEOFFS.md)**: what each design decision costs and when I would choose differently.
+
 ---
 
 ## Quick start (Docker)
@@ -190,6 +192,8 @@ Every transition is a conditional `UPDATE … WHERE <expected state>`, so racing
 - **Separate, scalable processes.** The API and the workers share one codebase and image but run as separate roles, so a webhook backlog never competes with request handling. Verified with `--scale worker=3`: 20 concurrent urgent incidents gave exactly 20 deliveries.
 - **Ports and adapters.** `Classifier`, `Notifier`, `IncidentRepository` and `IncidentJobs` are abstract classes that also act as Nest DI tokens. Production uses HTTP/Prisma/BullMQ adapters, and tests use in-memory fakes. Replacing Slack with Teams, or the classifier with a batch classifier, means writing one adapter.
 
+What each of these decisions costs, and when I would decide differently, is in **[TRADEOFFS.md](TRADEOFFS.md)**.
+
 ---
 
 ## Testing
@@ -290,14 +294,7 @@ I considered two main options: **NestJS** (a structured framework) and **Fastify
 4. **It's familiar to PHP teams.** Nest's modules, providers, guards, pipes and controllers map closely to Symfony's service container and Laravel's service providers, middleware and form requests. For a team that also maintains Laravel/Symfony systems, a Nest codebase is easy to navigate and maintain long-term.
 5. **The cross-cutting pieces have clear places.** Auth and rate limiting (global guards), validation (pipe), error format (exception filter), health checks and config each sit in one well-defined place rather than being scattered across route handlers.
 
-**What I gave up, and why it's acceptable here**
-
-- *Raw performance.* Fastify is faster than Express-based Nest. Incident submission is a low-volume, I/O-bound workload where the database and the classifier dominate latency, so framework overhead doesn't matter. If it ever did, Nest can run on Fastify via `@nestjs/platform-fastify` without changing the application code.
-- *More abstraction ("decorator magic").* I kept it in check: validation uses explicit Zod schemas instead of `class-validator` decorators, so the rules are plain, readable data shared by validation, types and the OpenAPI document. The domain and service code don't depend on HTTP or BullMQ.
-- *Framework quirks you need to know.* Two showed up in this project: `@Headers()` doesn't accept pipes, and Nest rewrites body-parser `SyntaxError`s into a 400 that echoes the parser's message, before exception filters see them. Both are handled explicitly and covered by tests.
-- *A bit more boilerplate.* For a service that's meant to be maintained for years by more than one developer, a predictable structure is worth more than a few saved files.
-
-**When I would choose plain Fastify instead:** a small single-purpose service, such as a webhook relay or an edge proxy, where throughput matters and there's little business logic to organise.
+What I gave up by choosing NestJS, and when I would pick plain Fastify instead, is in [TRADEOFFS.md](TRADEOFFS.md#1-framework-nestjs-instead-of-plain-fastify).
 
 ---
 
@@ -347,7 +344,7 @@ I considered two main options: **NestJS** (a structured framework) and **Fastify
 
 **What could go wrong**
 
-- **Latency for urgent cases.** Covered above. The business has to sign off on the trade-off explicitly.
+- **Latency for urgent cases.** Covered above. The business has to sign off on this explicitly.
 - **Partial failures.** The provider returns 97 results and 3 errors, or the whole batch fails. Match results **by our own correlation id per item**, never by position. Failed items return to pending with their own retry count, so one bad item doesn't block 99 good ones.
 - **Poison messages.** One item keeps failing the whole batch → split the batch (bisect), isolate the item and send it to manual triage.
 - **Double billing / double processing.** Retrying a timed-out batch that the provider actually processed pays twice. Use a provider-side idempotency key per batch if available, and claim tokens so two workers never send the same incident in different batches.
