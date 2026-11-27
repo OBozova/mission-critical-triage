@@ -33,11 +33,18 @@ describe('EscalationProcessor', () => {
     await processor.process(fakeJob(id));
 
     expect(notifier.sent).toHaveLength(1);
-    expect(notifier.sent[0]).toMatchObject({ incidentId: id, reason: 'CLASSIFIED_URGENT', department: 'Emergency Department' });
+    expect(notifier.sent[0]).toMatchObject({
+      incidentId: id,
+      reason: 'CLASSIFIED_URGENT',
+      department: 'Emergency Department',
+    });
     const serialized = JSON.stringify(notifier.sent[0]);
     expect(serialized).not.toContain('Sanne'); // reporter name
     expect(serialized).not.toContain('battery'); // free-text description
-    expect(await repository.findById(id)).toMatchObject({ escalationStatus: 'SENT', escalatedAt: expect.any(Date) });
+    expect(await repository.findById(id)).toMatchObject({
+      escalationStatus: 'SENT',
+      escalatedAt: expect.any(Date),
+    });
   });
 
   it('does not notify twice when the job is redelivered', async () => {
@@ -68,7 +75,9 @@ describe('EscalationProcessor', () => {
   });
 
   it('ignores jobs for incidents that no longer exist', async () => {
-    await expect(processor.process(fakeJob('5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00'))).resolves.toBeUndefined();
+    await expect(
+      processor.process(fakeJob('5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00')),
+    ).resolves.toBeUndefined();
     expect(notifier.sent).toHaveLength(0);
   });
 });

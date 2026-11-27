@@ -37,6 +37,14 @@ describe('IncidentReconciler', () => {
     expect(jobs.classificationRetries).not.toContain(fresh.id);
   });
 
+  it('does not count incidents whose job is still waiting in backoff', async () => {
+    const retrying = await create();
+    repository.backdate(retrying.id, longAgo);
+    jobs.active.add(retrying.id);
+
+    await expect(reconciler.reconcile()).resolves.toEqual({ classification: 0, escalation: 0 });
+  });
+
   it('survives queue errors and tries again on the next tick', async () => {
     const stuck = await create();
     repository.backdate(stuck.id, longAgo);

@@ -28,6 +28,7 @@ enum Urgency {
 }
 
 enum EscalationStatus {
+  AWAITING_CLASSIFICATION
   NOT_REQUIRED
   PENDING
   SENT
@@ -46,7 +47,7 @@ model Incident {
   occurredAt       DateTime?        @map("occurred_at")
   status           IncidentStatus   @default(PENDING_CLASSIFICATION)
   urgency          Urgency?
-  escalationStatus EscalationStatus @default(NOT_REQUIRED) @map("escalation_status")
+  escalationStatus EscalationStatus @default(AWAITING_CLASSIFICATION) @map("escalation_status")
   idempotencyKey   String?          @unique @map("idempotency_key")
   classifiedAt     DateTime?        @map("classified_at")
   escalatedAt      DateTime?        @map("escalated_at")

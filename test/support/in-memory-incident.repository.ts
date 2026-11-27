@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { EscalationStatus, Incident, NewIncident, Urgency } from '../../src/incidents/domain/incident';
+import {
+  EscalationStatus,
+  Incident,
+  NewIncident,
+  Urgency,
+} from '../../src/incidents/domain/incident';
 import {
   DuplicateIdempotencyKeyError,
+  emptyCounts,
+  IncidentCounts,
   IncidentFilter,
   IncidentRepository,
   Pagination,
@@ -29,7 +36,7 @@ export class InMemoryIncidentRepository extends IncidentRepository {
       occurredAt: data.occurredAt ?? null,
       status: 'PENDING_CLASSIFICATION',
       urgency: null,
-      escalationStatus: 'NOT_REQUIRED',
+      escalationStatus: 'AWAITING_CLASSIFICATION',
       classifiedAt: null,
       escalatedAt: null,
       createdAt: now,
@@ -57,7 +64,10 @@ export class InMemoryIncidentRepository extends IncidentRepository {
       .filter((i) => !filter.department || i.department === filter.department)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     const start = (page - 1) * pageSize;
-    return { items: matching.slice(start, start + pageSize).map((i) => ({ ...i })), total: matching.length };
+    return {
+      items: matching.slice(start, start + pageSize).map((i) => ({ ...i })),
+      total: matching.length,
+    };
   }
 
   async markClassified(id: string, urgency: Urgency) {
@@ -86,7 +96,10 @@ export class InMemoryIncidentRepository extends IncidentRepository {
     return true;
   }
 
-  async markEscalation(id: string, status: Extract<EscalationStatus, 'SENT' | 'FAILED'>): Promise<void> {
+  async markEscalation(
+    id: string,
+    status: Extract<EscalationStatus, 'SENT' | 'FAILED'>,
+  ): Promise<void> {
     const incident = this.require(id);
     if (incident.escalationStatus !== 'PENDING') return;
     incident.escalationStatus = status;
@@ -94,11 +107,45 @@ export class InMemoryIncidentRepository extends IncidentRepository {
     if (status === 'SENT') incident.escalatedAt = this.now();
   }
 
+  async requeueFailedEscalation(id: string): Promise<boolean> {
+    const incident = this.incidents.get(id);
+    if (!incident || incident.escalationStatus !== 'FAILED') return false;
+    incident.escalationStatus = 'PENDING';
+    incident.updatedAt = this.now();
+    return true;
+  }
+
   async findStuck(olderThan: Date, limit: number): Promise<StuckIncidents> {
     const all = [...this.incidents.values()].filter((i) => i.updatedAt < olderThan);
     return {
-      pendingClassification: all.filter((i) => i.status === 'PENDING_CLASSIFICATION').slice(0, limit).map((i) => i.id),
-      pendingEscalation: all.filter((i) => i.escalationStatus === 'PENDING').slice(0, limit).map((i) => i.id),
+      pendingClassification: all
+        .filter((i) => i.status === 'PENDING_CLASSIFICATION')
+        .slice(0, limit)
+        .map((i) => i.id),
+      pendingEscalation: all
+        .filter((i) => i.escalationStatus === 'PENDING')
+        .slice(0, limit)
+        .map((i) => i.id),
+    };
+  }
+
+  async counts(overdueBefore: Date): Promise<IncidentCounts> {
+    const all = [...this.incidents.values()];
+    const result = emptyCounts();
+    for (const incident of all) {
+      result.total++;
+      result.byStatus[incident.status]++;
+      result.byUrgency[incident.urgency ?? 'UNCLASSIFIED']++;
+      result.byEscalationStatus[incident.escalationStatus]++;
+    }
+    const pending = all
+      .filter((i) => i.escalationStatus === 'PENDING')
+      .map((i) => i.updatedAt)
+      .sort((a, b) => a.getTime() - b.getTime());
+    return {
+      ...result,
+      overdueEscalations: pending.filter((since) => since < overdueBefore).length,
+      oldestPendingEscalationSince: pending[0] ?? null,
     };
   }
 

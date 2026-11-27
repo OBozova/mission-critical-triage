@@ -38,14 +38,20 @@ export class EscalationProcessor extends WorkerHost {
     if (!job) return;
     const maxAttempts = job.opts.attempts ?? 1;
     if (job.attemptsMade < maxAttempts) {
-      this.logger.warn(`Escalation attempt ${job.attemptsMade}/${maxAttempts} failed for ${job.data.incidentId}: ${error.message}`);
+      this.logger.warn(
+        `Escalation attempt ${job.attemptsMade}/${maxAttempts} failed for ${job.data.incidentId}: ${error.message}`,
+      );
       return;
     }
-    this.logger.error(`Escalation FAILED permanently for incident ${job.data.incidentId}: ${error.message}`);
+    this.logger.error(
+      `Escalation FAILED permanently for incident ${job.data.incidentId}: ${error.message}`,
+    );
     try {
       await this.repository.markEscalation(job.data.incidentId, 'FAILED');
     } catch (markError) {
-      this.logger.error(`Could not mark escalation FAILED for ${job.data.incidentId}: ${(markError as Error).message}`);
+      this.logger.error(
+        `Could not mark escalation FAILED for ${job.data.incidentId}: ${(markError as Error).message}`,
+      );
     }
   }
 }

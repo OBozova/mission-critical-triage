@@ -36,7 +36,11 @@ describe('IncidentsService background classification', () => {
 
     await processor.process(job(id));
 
-    expect(await repository.findById(id)).toMatchObject({ status: 'CLASSIFIED', urgency: 'URGENT', escalationStatus: 'PENDING' });
+    expect(await repository.findById(id)).toMatchObject({
+      status: 'CLASSIFIED',
+      urgency: 'URGENT',
+      escalationStatus: 'PENDING',
+    });
     expect(jobs.escalations).toEqual([id]);
   });
 
@@ -55,7 +59,10 @@ describe('IncidentsService background classification', () => {
     expect(jobs.escalations).toEqual([]);
 
     await processor.onFailed(job(id, 6, 6), new Error('HTTP 503'));
-    expect(await repository.findById(id)).toMatchObject({ status: 'CLASSIFICATION_FAILED', escalationStatus: 'PENDING' });
+    expect(await repository.findById(id)).toMatchObject({
+      status: 'CLASSIFICATION_FAILED',
+      escalationStatus: 'PENDING',
+    });
     expect(jobs.escalations).toEqual([id]);
   });
 

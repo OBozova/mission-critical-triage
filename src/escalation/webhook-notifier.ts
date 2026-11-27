@@ -25,7 +25,9 @@ export class WebhookNotifier extends Notifier {
         signal: AbortSignal.timeout(this.config.escalationTimeoutMs),
       });
     } catch (error) {
-      throw new NotificationError('Escalation webhook is unreachable or timed out', { cause: error });
+      throw new NotificationError('Escalation webhook is unreachable or timed out', {
+        cause: error,
+      });
     }
     if (!response.ok) {
       throw new NotificationError(`Escalation webhook responded with HTTP ${response.status}`);

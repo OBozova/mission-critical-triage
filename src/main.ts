@@ -1,21 +1,34 @@
-import { Logger } from '@nestjs/common';
+import { ConsoleLogger, Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
-import { APP_CONFIG, AppConfig } from './config/app-config';
+import { configureHttp } from './app.setup';
+import { loadConfig } from './config/app-config';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  const config = app.get<AppConfig>(APP_CONFIG);
+  // Validate the environment before anything connects anywhere (fail fast with a clear message).
+  const config = loadConfig(process.env);
+  // One JSON object per line in production, so a log platform can index and alert on fields.
+  const logger = config.nodeEnv === 'production' ? new ConsoleLogger({ json: true }) : undefined;
+  const options = logger ? { logger } : {};
+  const module = AppModule.forRole(config.processRole);
 
-  app.disable('x-powered-by');
-  // Incidents are short text; a small limit protects against oversized/abusive payloads (413).
-  app.useBodyParser('json', { limit: '32kb' });
-  // Finish in-flight requests and jobs on SIGTERM (container stop / rolling deploy).
+  if (config.processRole === 'worker') {
+    // No HTTP server: queue workers + reconciler only. Scale with e.g. `--scale worker=3`.
+    const context = await NestFactory.createApplicationContext(module, options);
+    context.enableShutdownHooks(); // finish the current job on SIGTERM
+    Logger.log('Triage worker started (classification + escalation queues)', 'Bootstrap');
+    return;
+  }
+
+  const app = configureHttp(await NestFactory.create<NestExpressApplication>(module, options));
+  // Finish in-flight requests (and jobs, in role "all") on SIGTERM.
   app.enableShutdownHooks();
-
   await app.listen(config.port);
-  Logger.log(`Triage API listening on port ${config.port}`, 'Bootstrap');
+  Logger.log(
+    `Triage API (role: ${config.processRole}) listening on port ${config.port}`,
+    'Bootstrap',
+  );
 }
 
 void bootstrap();

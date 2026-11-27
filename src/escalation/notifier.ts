@@ -33,7 +33,8 @@ export abstract class Notifier {
 export function toEscalationMessage(incident: Incident): EscalationMessage {
   return {
     incidentId: incident.id,
-    reason: incident.status === 'CLASSIFICATION_FAILED' ? 'MANUAL_TRIAGE_REQUIRED' : 'CLASSIFIED_URGENT',
+    reason:
+      incident.status === 'CLASSIFICATION_FAILED' ? 'MANUAL_TRIAGE_REQUIRED' : 'CLASSIFIED_URGENT',
     urgency: incident.urgency,
     department: incident.department,
     location: incident.location,

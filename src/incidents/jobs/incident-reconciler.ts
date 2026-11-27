@@ -1,4 +1,10 @@
-import { Inject, Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { APP_CONFIG, AppConfig } from '../../config/app-config';
 import { IncidentRepository } from '../domain/incident.repository';
 import { IncidentJobs } from './incident-jobs';
@@ -37,10 +43,16 @@ export class IncidentReconciler implements OnApplicationBootstrap, OnModuleDestr
     try {
       const olderThan = new Date(Date.now() - Math.max(this.config.reconcileIntervalMs, 10_000));
       const stuck = await this.repository.findStuck(olderThan, 100);
-      for (const id of stuck.pendingClassification) await this.jobs.enqueueClassificationRetry(id);
-      for (const id of stuck.pendingEscalation) await this.jobs.enqueueEscalation(id);
+      // Count only jobs that were actually (re)scheduled; incidents whose job is still in backoff
+      // are not stuck, merely slow, and are left alone.
+      const counts = { classification: 0, escalation: 0 };
+      for (const id of stuck.pendingClassification) {
+        if (await this.jobs.enqueueClassificationRetry(id)) counts.classification++;
+      }
+      for (const id of stuck.pendingEscalation) {
+        if (await this.jobs.enqueueEscalation(id)) counts.escalation++;
+      }
 
-      const counts = { classification: stuck.pendingClassification.length, escalation: stuck.pendingEscalation.length };
       if (counts.classification || counts.escalation) {
         this.logger.warn(`Re-enqueued stuck incidents: ${JSON.stringify(counts)}`);
       }

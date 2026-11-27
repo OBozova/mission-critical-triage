@@ -1,4 +1,8 @@
-import { ClassificationError, ClassificationInput, Classifier } from '../../src/classification/classifier';
+import {
+  ClassificationError,
+  ClassificationInput,
+  Classifier,
+} from '../../src/classification/classifier';
 import { EscalationMessage, Notifier } from '../../src/escalation/notifier';
 import { Urgency } from '../../src/incidents/domain/incident';
 import { IncidentJobs } from '../../src/incidents/jobs/incident-jobs';
@@ -28,20 +32,36 @@ export class FakeIncidentJobs extends IncidentJobs {
   readonly escalations: string[] = [];
   readonly classificationRetries: string[] = [];
   private failure?: Error;
+  private hanging = false;
 
   failWith(error: Error): this {
     this.failure = error;
     return this;
   }
 
-  async enqueueEscalation(incidentId: string): Promise<void> {
-    if (this.failure) throw this.failure;
-    this.escalations.push(incidentId);
+  /** Simulates an unresponsive Redis: enqueue calls never settle. */
+  hang(): this {
+    this.hanging = true;
+    return this;
   }
 
-  async enqueueClassificationRetry(incidentId: string): Promise<void> {
-    if (this.failure) throw this.failure;
+  /** Incident ids whose job is "still waiting/running": enqueue resolves to false for them. */
+  readonly active = new Set<string>();
+
+  async enqueueEscalation(incidentId: string): Promise<boolean> {
+    this.escalations.push(incidentId);
+    return this.outcome(incidentId);
+  }
+
+  async enqueueClassificationRetry(incidentId: string): Promise<boolean> {
     this.classificationRetries.push(incidentId);
+    return this.outcome(incidentId);
+  }
+
+  private outcome(incidentId: string): Promise<boolean> {
+    if (this.hanging) return new Promise<boolean>(() => undefined);
+    if (this.failure) return Promise.reject(this.failure);
+    return Promise.resolve(!this.active.has(incidentId));
   }
 }
 
@@ -66,7 +86,8 @@ export function validIncidentPayload(overrides: Record<string, unknown> = {}) {
     department: 'Emergency Department',
     location: 'Trauma bay 2',
     title: 'Defibrillator failed self-test',
-    description: 'The defibrillator in trauma bay 2 shows a battery error during the morning self-test.',
+    description:
+      'The defibrillator in trauma bay 2 shows a battery error during the morning self-test.',
     occurredAt: '2026-01-15T08:30:00Z',
     ...overrides,
   };

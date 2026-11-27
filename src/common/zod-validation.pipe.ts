@@ -11,7 +11,10 @@ export interface ValidationErrorDetail {
  * Validates and transforms input with a Zod schema. On failure it returns a 400 with one entry
  * per invalid field, so clients can show precise feedback instead of a generic error.
  */
-export class ZodValidationPipe<T extends ZodTypeAny> implements PipeTransform<unknown, z.output<T>> {
+export class ZodValidationPipe<T extends ZodTypeAny> implements PipeTransform<
+  unknown,
+  z.output<T>
+> {
   constructor(private readonly schema: T) {}
 
   transform(value: unknown): z.output<T> {

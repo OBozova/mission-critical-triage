@@ -35,7 +35,10 @@ export class HttpClassifier extends Classifier {
       });
     } catch (error) {
       // AbortSignal.timeout() rejects with a DOMException named "TimeoutError".
-      const reason = (error as { name?: string } | null)?.name === 'TimeoutError' ? 'timed out' : 'is unreachable';
+      const reason =
+        (error as { name?: string } | null)?.name === 'TimeoutError'
+          ? 'timed out'
+          : 'is unreachable';
       throw new ClassificationError(`Classifier ${reason}`, { cause: error });
     }
 
@@ -43,18 +46,34 @@ export class HttpClassifier extends Classifier {
       throw new ClassificationError(`Classifier responded with HTTP ${response.status}`);
     }
 
-    let body: unknown;
+    let raw: string;
     try {
-      body = await response.json();
+      raw = await response.text();
     } catch (error) {
-      throw new ClassificationError('Classifier returned a non-JSON body', { cause: error });
+      throw new ClassificationError('Classifier response could not be read', { cause: error });
     }
 
-    const parsed = responseSchema.safeParse(body);
-    const urgency = parsed.success ? URGENCY_BY_LABEL[parsed.data.urgency.trim().toLowerCase()] : undefined;
+    const urgency = URGENCY_BY_LABEL[extractLabel(raw)?.trim().toLowerCase() ?? ''];
     if (!urgency) {
       throw new ClassificationError('Classifier returned an unexpected urgency value');
     }
     return urgency;
   }
+}
+
+/**
+ * The provider contract only promises "one of these values", so accept the common encodings:
+ * `{"urgency":"Urgent"}`, `"Urgent"` (JSON string) and `Urgent` (plain text). Anything else is
+ * rejected rather than guessed, because a wrong urgency is worse than a retry.
+ */
+function extractLabel(raw: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return raw.length <= 32 ? raw : undefined; // plain text; a long body is an error page, not a label
+  }
+  if (typeof parsed === 'string') return parsed;
+  const object = responseSchema.safeParse(parsed);
+  return object.success ? object.data.urgency : undefined;
 }

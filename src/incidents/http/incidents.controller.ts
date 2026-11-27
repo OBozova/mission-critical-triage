@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Res,
+} from '@nestjs/common';
 import type { Response } from 'express';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { IncidentsService } from '../incidents.service';
@@ -42,6 +53,19 @@ export class IncidentsController {
       data: items.map(toIncidentSummary),
       meta: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
     };
+  }
+
+  /** Dashboard view: counts per state plus what needs attention. Declared before `:id`. */
+  @Get('summary')
+  summary() {
+    return this.incidents.summary();
+  }
+
+  /** 202: re-queued; 409: escalation is not FAILED; 404: unknown incident. */
+  @Post(':id/escalation/retry')
+  @HttpCode(202)
+  async retryEscalation(@Param('id', new ParseUUIDPipe()) id: string) {
+    return toIncidentDetail(await this.incidents.retryEscalation(id));
   }
 
   @Get(':id')

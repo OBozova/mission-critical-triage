@@ -4,6 +4,8 @@ import { PrismaService } from '../../persistence/prisma.service';
 import { EscalationStatus, Incident, NewIncident, Urgency } from '../domain/incident';
 import {
   DuplicateIdempotencyKeyError,
+  emptyCounts,
+  IncidentCounts,
   IncidentFilter,
   IncidentRepository,
   Pagination,
@@ -90,11 +92,22 @@ export class PrismaIncidentRepository extends IncidentRepository {
     return count === 1;
   }
 
-  async markEscalation(id: string, status: Extract<EscalationStatus, 'SENT' | 'FAILED'>): Promise<void> {
+  async markEscalation(
+    id: string,
+    status: Extract<EscalationStatus, 'SENT' | 'FAILED'>,
+  ): Promise<void> {
     await this.prisma.incident.updateMany({
       where: { id, escalationStatus: 'PENDING' },
       data: { escalationStatus: status, escalatedAt: status === 'SENT' ? new Date() : undefined },
     });
+  }
+
+  async requeueFailedEscalation(id: string): Promise<boolean> {
+    const { count } = await this.prisma.incident.updateMany({
+      where: { id, escalationStatus: 'FAILED' },
+      data: { escalationStatus: 'PENDING' },
+    });
+    return count === 1;
   }
 
   async findStuck(olderThan: Date, limit: number): Promise<StuckIncidents> {
@@ -118,6 +131,55 @@ export class PrismaIncidentRepository extends IncidentRepository {
       pendingEscalation: pendingEscalation.map((r) => r.id),
     };
   }
+
+  async counts(overdueBefore: Date): Promise<IncidentCounts> {
+    const [byStatus, byUrgency, byEscalation, overdueEscalations, oldestPending] =
+      await this.prisma.$transaction([
+        this.prisma.incident.groupBy({
+          by: ['status'],
+          _count: { _all: true },
+          orderBy: { status: 'asc' },
+        }),
+        this.prisma.incident.groupBy({
+          by: ['urgency'],
+          _count: { _all: true },
+          orderBy: { urgency: 'asc' },
+        }),
+        this.prisma.incident.groupBy({
+          by: ['escalationStatus'],
+          _count: { _all: true },
+          orderBy: { escalationStatus: 'asc' },
+        }),
+        this.prisma.incident.count({
+          where: { escalationStatus: 'PENDING', updatedAt: { lt: overdueBefore } },
+        }),
+        this.prisma.incident.findFirst({
+          where: { escalationStatus: 'PENDING' },
+          orderBy: { updatedAt: 'asc' },
+          select: { updatedAt: true },
+        }),
+      ]);
+
+    const result = emptyCounts();
+    for (const row of byStatus) {
+      result.byStatus[row.status] = countOf(row._count);
+      result.total += countOf(row._count);
+    }
+    for (const row of byUrgency)
+      result.byUrgency[row.urgency ?? 'UNCLASSIFIED'] = countOf(row._count);
+    for (const row of byEscalation)
+      result.byEscalationStatus[row.escalationStatus] = countOf(row._count);
+
+    return {
+      ...result,
+      overdueEscalations,
+      oldestPendingEscalationSince: oldestPending?.updatedAt ?? null,
+    };
+  }
+}
+
+function countOf(count: unknown): number {
+  return typeof count === 'object' && count !== null ? ((count as { _all?: number })._all ?? 0) : 0;
 }
 
 function toDomain(row: IncidentRow): Incident {

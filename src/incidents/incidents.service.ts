@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ClassificationError, Classifier } from '../classification/classifier';
 import { withTimeout } from '../common/with-timeout';
 import { Incident, NewIncident } from './domain/incident';
@@ -16,8 +16,11 @@ export interface SubmitResult {
   created: boolean;
 }
 
-/** Upper bound on how long the request path waits for the queue (Redis). */
-const ENQUEUE_TIMEOUT_MS = 1_000;
+/** After this long a background enqueue is logged as failed (the reconciler retries it). */
+const ENQUEUE_TIMEOUT_MS = 5_000;
+
+/** A PENDING escalation older than this is reported as overdue in the summary. */
+export const ESCALATION_OVERDUE_MS = 60_000;
 
 @Injectable()
 export class IncidentsService {
@@ -34,7 +37,10 @@ export class IncidentsService {
    * if classification fails, the incident is stored as PENDING_CLASSIFICATION and retried in the
    * background. Escalation is only *enqueued* here; the webhook call happens in a worker.
    */
-  async submit(input: Omit<NewIncident, 'idempotencyKey'>, idempotencyKey?: string): Promise<SubmitResult> {
+  async submit(
+    input: Omit<NewIncident, 'idempotencyKey'>,
+    idempotencyKey?: string,
+  ): Promise<SubmitResult> {
     if (idempotencyKey) {
       const existing = await this.repository.findByIdempotencyKey(idempotencyKey);
       if (existing) return { incident: existing, created: false };
@@ -56,8 +62,14 @@ export class IncidentsService {
       incident = (await this.classify(incident.id)) ?? incident;
     } catch (error) {
       if (!(error instanceof ClassificationError)) throw error;
-      this.logger.warn(`Classification failed for incident ${incident.id}, retrying in background: ${error.message}`);
-      await this.enqueueSafely(() => this.jobs.enqueueClassificationRetry(incident.id), 'classification retry', incident.id);
+      this.logger.warn(
+        `Classification failed for incident ${incident.id}, retrying in background: ${error.message}`,
+      );
+      this.enqueueInBackground(
+        () => this.jobs.enqueueClassificationRetry(incident.id),
+        'classification retry',
+        incident.id,
+      );
     }
 
     return { incident, created: true };
@@ -77,10 +89,17 @@ export class IncidentsService {
       title: incident.title,
       description: incident.description,
     });
-    const { incident: updated, transitioned } = await this.repository.markClassified(incidentId, urgency);
+    const { incident: updated, transitioned } = await this.repository.markClassified(
+      incidentId,
+      urgency,
+    );
 
     if (transitioned && urgency === 'URGENT') {
-      await this.enqueueSafely(() => this.jobs.enqueueEscalation(incidentId), 'escalation', incidentId);
+      this.enqueueInBackground(
+        () => this.jobs.enqueueEscalation(incidentId),
+        'escalation',
+        incidentId,
+      );
     }
     return updated;
   }
@@ -92,13 +111,37 @@ export class IncidentsService {
   async handleClassificationExhausted(incidentId: string): Promise<void> {
     const transitioned = await this.repository.markClassificationFailed(incidentId);
     if (transitioned) {
-      this.logger.error(`Classification exhausted for incident ${incidentId}; escalating for manual triage`);
-      await this.enqueueSafely(() => this.jobs.enqueueEscalation(incidentId), 'escalation', incidentId);
+      this.logger.error(
+        `Classification exhausted for incident ${incidentId}; escalating for manual triage`,
+      );
+      this.enqueueInBackground(
+        () => this.jobs.enqueueEscalation(incidentId),
+        'escalation',
+        incidentId,
+      );
     }
   }
 
   list(filter: IncidentFilter, pagination: Pagination) {
     return this.repository.list(filter, pagination);
+  }
+
+  /**
+   * Counts for the overview, plus what needs a human now: failed escalations and escalations that
+   * have been PENDING longer than `ESCALATION_OVERDUE_MS` (worker down, webhook failing, Redis lost).
+   */
+  async summary() {
+    const counts = await this.repository.counts(new Date(Date.now() - ESCALATION_OVERDUE_MS));
+    const { overdueEscalations, oldestPendingEscalationSince, ...totals } = counts;
+    return {
+      ...totals,
+      attention: {
+        escalationsFailed: counts.byEscalationStatus.FAILED,
+        escalationsOverdue: overdueEscalations,
+        oldestPendingEscalationSince: oldestPendingEscalationSince?.toISOString() ?? null,
+        classificationsFailed: counts.byStatus.CLASSIFICATION_FAILED,
+      },
+    };
   }
 
   async get(id: string): Promise<Incident> {
@@ -108,16 +151,43 @@ export class IncidentsService {
   }
 
   /**
-   * The incident state is already persisted (PENDING_*), so a failed enqueue is not fatal:
-   * the reconciler re-enqueues stuck incidents. Bounded so a Redis outage can't stall requests.
+   * Operator action after the escalation destination is fixed: FAILED -> PENDING and re-queue.
+   * Only FAILED escalations qualify, so this can never cause a second alert for one that was
+   * already delivered or is still being retried.
    */
-  private async enqueueSafely(enqueue: () => Promise<void>, what: string, incidentId: string): Promise<void> {
+  async retryEscalation(id: string): Promise<Incident> {
+    const incident = await this.get(id);
+    if (!(await this.repository.requeueFailedEscalation(id))) {
+      throw new ConflictException(
+        `Escalation is ${incident.escalationStatus}; only FAILED escalations can be retried`,
+      );
+    }
+    this.logger.warn(`Escalation retry requested by an operator for incident ${id}`);
+    this.enqueueInBackground(() => this.jobs.enqueueEscalation(id), 'escalation', id);
+    return this.get(id);
+  }
+
+  /**
+   * Fire-and-forget: the caller never waits on the queue, so escalation cannot delay the response,
+   * not even by a Redis round trip. This is safe because the intent is already committed in the
+   * database (escalationStatus PENDING / status PENDING_CLASSIFICATION acts as an outbox): if the
+   * enqueue fails or the process dies, the reconciler re-enqueues the incident.
+   */
+  private enqueueInBackground(
+    enqueue: () => Promise<boolean>,
+    what: string,
+    incidentId: string,
+  ): void {
+    let pending: Promise<boolean>;
     try {
-      await withTimeout(enqueue(), ENQUEUE_TIMEOUT_MS, `enqueue ${what}`);
+      pending = enqueue();
     } catch (error) {
+      pending = Promise.reject(error);
+    }
+    withTimeout(pending, ENQUEUE_TIMEOUT_MS, `enqueue ${what}`).catch((error: unknown) => {
       this.logger.error(
         `Could not enqueue ${what} for incident ${incidentId}; reconciler will retry: ${(error as Error).message}`,
       );
-    }
+    });
   }
 }
