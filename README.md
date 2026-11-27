@@ -81,6 +81,8 @@ curl -H "x-api-key: local-dev-api-key-change-me" "http://localhost:3000/incident
 
 All endpoints except `/health*` and `/docs*` need the `x-api-key` header. The full contract is at `/docs`.
 
+A **Postman collection** with every endpoint, the error cases and the mock services is in [postman/](postman/mission-critical-triage.postman_collection.json). Import it, start the stack, and run it in order: the API key and incident ids are filled in automatically.
+
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /incidents` | Submit an incident |
