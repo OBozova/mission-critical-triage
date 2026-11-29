@@ -55,6 +55,7 @@ describe('OpenAPI contract', () => {
       '/incidents/summary',
       '/incidents/{id}',
       '/incidents/{id}/escalation/retry',
+      '/incidents/{id}/urgency',
     ]);
     expect(Object.keys(document.paths['/incidents'].post!.responses).sort()).toEqual(
       ['200', '201', '400', '401', '413', '415', '429'].sort(),

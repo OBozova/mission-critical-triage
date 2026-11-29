@@ -115,6 +115,25 @@ export class InMemoryIncidentRepository extends IncidentRepository {
     return true;
   }
 
+  async setUrgency(
+    id: string,
+    urgency: Urgency,
+  ): Promise<{ incident: Incident; transitioned: boolean }> {
+    const incident = this.require(id);
+    const transitioned =
+      incident.status === 'PENDING_CLASSIFICATION' || incident.status === 'CLASSIFICATION_FAILED';
+    if (transitioned) {
+      Object.assign(incident, {
+        status: 'CLASSIFIED',
+        urgency,
+        escalationStatus: urgency === 'URGENT' ? 'PENDING' : 'NOT_REQUIRED',
+        classifiedAt: this.now(),
+        updatedAt: this.now(),
+      } satisfies Partial<Incident>);
+    }
+    return { incident: { ...incident }, transitioned };
+  }
+
   async findStuck(olderThan: Date, limit: number): Promise<StuckIncidents> {
     const all = [...this.incidents.values()].filter((i) => i.updatedAt < olderThan);
     return {

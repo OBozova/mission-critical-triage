@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ClassificationError, Classifier } from '../classification/classifier';
 import { withTimeout } from '../common/with-timeout';
-import { Incident, NewIncident } from './domain/incident';
+import { Incident, NewIncident, Urgency } from './domain/incident';
 import {
   DuplicateIdempotencyKeyError,
   IncidentFilter,
@@ -130,6 +130,28 @@ export class IncidentsService {
    * Counts for the overview, plus what needs a human now: failed escalations and escalations that
    * have been PENDING longer than `ESCALATION_OVERDUE_MS` (worker down, webhook failing, Redis lost).
    */
+  /**
+   * Manual urgency override by an operator. Closes the fail-safe loop for incidents the
+   * classifier could not handle: a human sets the urgency and, when URGENT, an escalation is
+   * enqueued exactly as it would be from automatic classification.
+   */
+  async setUrgency(id: string, urgency: Urgency): Promise<Incident> {
+    const existing = await this.repository.findById(id);
+    if (!existing) throw new NotFoundException(`Incident ${id} not found`);
+
+    const { incident, transitioned } = await this.repository.setUrgency(id, urgency);
+    if (!transitioned) {
+      throw new ConflictException(
+        `Incident ${id} is already classified; its urgency cannot be overridden`,
+      );
+    }
+
+    if (urgency === 'URGENT') {
+      this.enqueueInBackground(() => this.jobs.enqueueEscalation(id), 'escalation', id);
+    }
+    return incident;
+  }
+
   async summary() {
     const counts = await this.repository.counts(new Date(Date.now() - ESCALATION_OVERDUE_MS));
     const { overdueEscalations, oldestPendingEscalationSince, ...totals } = counts;

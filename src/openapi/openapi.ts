@@ -15,6 +15,7 @@ import {
   createIncidentSchema,
   idempotencyKeySchema,
   listIncidentsQuerySchema,
+  setUrgencySchema,
 } from '../incidents/http/incident.schemas';
 
 extendZodWithOpenApi(z);
@@ -113,6 +114,32 @@ export function buildOpenApiDocument() {
       200: json(IncidentDetail, 'The incident'),
       400: error('Malformed id'),
       404: error('Incident not found'),
+      ...common,
+    },
+  });
+
+  registry.registerPath({
+    method: 'patch',
+    path: '/incidents/{id}/urgency',
+    tags: ['Incidents'],
+    summary: 'Operator override of urgency (manual classification)',
+    description:
+      'Sets the urgency manually, closing the fail-safe loop for incidents the classifier ' +
+      'could not handle. Only transitions from PENDING_CLASSIFICATION or CLASSIFICATION_FAILED. ' +
+      'When URGENT, an escalation is enqueued exactly as from automatic classification.',
+    security,
+    request: {
+      params: z.object({ id: z.string().uuid() }),
+      body: {
+        required: true,
+        content: { 'application/json': { schema: setUrgencySchema.openapi('SetUrgency') } },
+      },
+    },
+    responses: {
+      200: json(IncidentDetail, 'Urgency overridden; escalation enqueued when URGENT'),
+      400: error('Invalid urgency value'),
+      404: error('Incident not found'),
+      409: error('Incident is already classified'),
       ...common,
     },
   });

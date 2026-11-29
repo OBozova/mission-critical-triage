@@ -50,6 +50,15 @@ export const listIncidentsQuerySchema = z
 
 export type ListIncidentsQuery = z.output<typeof listIncidentsQuerySchema>;
 
+/** Operator override of urgency (manual classification). */
+export const setUrgencySchema = z
+  .object({
+    urgency: z.enum(URGENCIES),
+  })
+  .strict();
+
+export type SetUrgencyBody = z.output<typeof setUrgencySchema>;
+
 export const idempotencyKeySchema = z
   .string()
   .regex(

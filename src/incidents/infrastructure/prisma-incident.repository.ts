@@ -110,6 +110,26 @@ export class PrismaIncidentRepository extends IncidentRepository {
     return count === 1;
   }
 
+  async setUrgency(
+    id: string,
+    urgency: Urgency,
+  ): Promise<{ incident: Incident; transitioned: boolean }> {
+    const { count } = await this.prisma.incident.updateMany({
+      where: {
+        id,
+        status: { in: ['PENDING_CLASSIFICATION', 'CLASSIFICATION_FAILED'] },
+      },
+      data: {
+        status: 'CLASSIFIED',
+        urgency,
+        escalationStatus: urgency === 'URGENT' ? 'PENDING' : 'NOT_REQUIRED',
+        classifiedAt: new Date(),
+      },
+    });
+    const row = await this.prisma.incident.findUniqueOrThrow({ where: { id } });
+    return { incident: toDomain(row), transitioned: count === 1 };
+  }
+
   async findStuck(olderThan: Date, limit: number): Promise<StuckIncidents> {
     const select = { id: true } as const;
     const [pendingClassification, pendingEscalation] = await Promise.all([

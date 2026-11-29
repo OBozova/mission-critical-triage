@@ -76,6 +76,17 @@ export abstract class IncidentRepository {
   /** Operator retry: escalation FAILED -> PENDING. Returns whether it transitioned. */
   abstract requeueFailedEscalation(id: string): Promise<boolean>;
 
+  /**
+   * Manual urgency override by an operator. Closes the fail-safe loop: an incident that could
+   * not be classified automatically (or that was misclassified) can be classified by a human.
+   * Only transitions from PENDING_CLASSIFICATION or CLASSIFICATION_FAILED; returns whether it
+   * transitioned so an already-classified incident is never overridden.
+   */
+  abstract setUrgency(
+    id: string,
+    urgency: Urgency,
+  ): Promise<{ incident: Incident; transitioned: boolean }>;
+
   /** Incidents whose background work should have finished by `olderThan` (used by the reconciler). */
   abstract findStuck(olderThan: Date, limit: number): Promise<StuckIncidents>;
 

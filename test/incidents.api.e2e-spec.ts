@@ -360,6 +360,89 @@ describe('Incidents API', () => {
     });
   });
 
+  describe('PATCH /incidents/:id/urgency (operator override)', () => {
+    async function failedIncident() {
+      classifier.willFail();
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+      return res.body.id as string;
+    }
+
+    it('lets an operator classify a failed-classification incident as URGENT and enqueues escalation', async () => {
+      const id = await failedIncident();
+      jobs.escalations.length = 0;
+
+      const res = await http()
+        .patch(`/incidents/${id}/urgency`)
+        .send({ urgency: 'URGENT' })
+        .expect(200);
+
+      expect(res.body).toMatchObject({
+        id,
+        status: 'CLASSIFIED',
+        urgency: 'URGENT',
+        escalationStatus: 'PENDING',
+      });
+      expect(jobs.escalations).toEqual([id]);
+    });
+
+    it('lets an operator classify a failed-classification incident as NORMAL without escalation', async () => {
+      const id = await failedIncident();
+      jobs.escalations.length = 0;
+
+      const res = await http()
+        .patch(`/incidents/${id}/urgency`)
+        .send({ urgency: 'NORMAL' })
+        .expect(200);
+
+      expect(res.body).toMatchObject({
+        id,
+        status: 'CLASSIFIED',
+        urgency: 'NORMAL',
+        escalationStatus: 'NOT_REQUIRED',
+      });
+      expect(jobs.escalations).toEqual([]);
+    });
+
+    it('lets an operator classify a pending-classification incident', async () => {
+      classifier.willFail();
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+      const id = res.body.id;
+      jobs.escalations.length = 0;
+
+      const updated = await http()
+        .patch(`/incidents/${id}/urgency`)
+        .send({ urgency: 'LOW' })
+        .expect(200);
+
+      expect(updated.body).toMatchObject({
+        id,
+        status: 'CLASSIFIED',
+        urgency: 'LOW',
+        escalationStatus: 'NOT_REQUIRED',
+      });
+    });
+
+    it('returns 409 when the incident is already classified', async () => {
+      classifier.willReturn('NORMAL');
+      const res = await http().post('/incidents').send(validIncidentPayload()).expect(201);
+      const id = res.body.id;
+
+      await http().patch(`/incidents/${id}/urgency`).send({ urgency: 'URGENT' }).expect(409);
+    });
+
+    it('returns 404 for an unknown incident and 400 for a malformed id or urgency', async () => {
+      await http()
+        .patch('/incidents/5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00/urgency')
+        .send({ urgency: 'URGENT' })
+        .expect(404);
+      await http().patch('/incidents/nope/urgency').send({ urgency: 'URGENT' }).expect(400);
+      await http()
+        .patch('/incidents/5b0a3c56-4e2f-4a77-9f4c-2b8e1a1d6f00/urgency')
+        .send({ urgency: 'CRITICAL' })
+        .expect(400);
+    });
+  });
+
   describe('GET /incidents/summary', () => {
     it('returns zero-filled counts when there are no incidents', async () => {
       const res = await http().get('/incidents/summary').expect(200);

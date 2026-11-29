@@ -6,6 +6,7 @@ import {
   HttpCode,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Res,
@@ -20,6 +21,8 @@ import {
   idempotencyKeySchema,
   ListIncidentsQuery,
   listIncidentsQuerySchema,
+  setUrgencySchema,
+  SetUrgencyBody,
 } from './incident.schemas';
 
 @Controller('incidents')
@@ -66,6 +69,20 @@ export class IncidentsController {
   @HttpCode(202)
   async retryEscalation(@Param('id', new ParseUUIDPipe()) id: string) {
     return toIncidentDetail(await this.incidents.retryEscalation(id));
+  }
+
+  /**
+   * Operator override of urgency (manual classification).
+   * 200: urgency set and escalation enqueued when URGENT.
+   * 409: incident is already classified; its urgency cannot be overridden.
+   * 404: unknown incident; 400: invalid urgency value.
+   */
+  @Patch(':id/urgency')
+  async setUrgency(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodValidationPipe(setUrgencySchema)) body: SetUrgencyBody,
+  ) {
+    return toIncidentDetail(await this.incidents.setUrgency(id, body.urgency));
   }
 
   @Get(':id')
